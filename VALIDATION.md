@@ -1,4 +1,34 @@
-# Validation — 0.3.0-alpha
+# Validation — 0.4.0-alpha
+
+## New batch report (0.3.0-alpha)
+
+233 selected/processed files: 92 partial outputs, 113 short inputs classified as requiring a key or another copy, 28 reconstruction failures. The failure categories were 19 JPEG marker/profile exceptions, seven JPEG synchronization/geometry failures, one PNG and one indexless AVC MP4. Three partial MP4 outputs had no sound because FAAD2 was not configured. Reports are not source media; they cannot establish whether all files in a category can be reconstructed.
+
+## New local real-media tests
+
+Four representative failed inputs were supplied. The JPEG with restart markers produced a validated partial output: 111 complete intervals and inferred width 2576 pixels. Two JPEGs (one with a legal trailing COM marker) still do not synchronize with standard entropy tables; a compatible healthy reference may help, but no matching reference has been supplied. The indexless AVC video contains plausible H.264 slice runs, but no verified SPS/PPS configuration was recovered. It remains unvalidated, not counted as recovered. The previously supplied PNG was revisited: it exposes candidate scanline geometry but no reliably reconstructible whole pixels through the current conservative filter mask. No new claim of recovery is made for it.
+
+Previously successful representative samples (two JPEGs including a duplicate-suffix filename, one PNG and one MP4) still produced validated partial outputs; a previously short JPEG remained correctly classified as requiring a key. All source files remain untouched.
+
+## New synthetic coverage
+
+- Standard JPEG with restart intervals aligned to rows and not aligned to rows.
+- Baseline JPEG with a valid trailing COM segment.
+- Nonstandard Huffman tables loaded from a compatible reference, with metadata excluded.
+- Duplicate filename suffix parsing.
+- Indexless synthetic 640×360 H.264 video with B frames, using codec configuration from a healthy reference. Five complete GOPs (125 frames, 25 fps reference) were reconstructed and strictly decoded. This is not proof of recovery of the user's failed clip.
+- Existing safety and format tests are retained.
+
+## Pending
+
+Re-run all 233 files with v0.4.0-alpha. The new restart support is expected to help similar images, but results must be tested file by file. For fully encrypted media Emsisoft's decryptor may help only when a compatible legitimate key exists. Audio for indexless AVC using a reference is not yet supported; the earlier profile still requires a separate trusted FAAD2 DLL for audio.
+
+No private media, original names, user reports or hashes are included in the repository. All new tests use synthetic data.
+
+---
+
+## Historical validation (0.3.0-alpha)
+
 
 ## Private-media regression (local Linux, samples not distributed)
 
@@ -28,3 +58,4 @@ The independent test of indexed MP4 used a synthetic 640×360, 25 fps video with
 - Actual decryption of fully encrypted files requires a legitimate decryption key or another copy.
 
 Synthetic tests cover invalid input safety, separate output directories, ADTS size, invalid H.264 length, fully encrypted classification, independent JPEG recovery and (when FFmpeg is available) indexed MP4. Real media samples are never published.
+

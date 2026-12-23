@@ -7,7 +7,8 @@
 1. Download the newest experimental Windows x64 executable from [Releases](https://github.com/gtoskano/Decrypt_GESD_files/releases). Execute only trusted software on a clean, updated computer.
 2. Select files or a folder, select a separate destination, and click **INICIAR RECUPERACIÓN**. Results and JSON/CSV reports are in a new directory. Original inputs are never overwritten.
 3. PNG and JPEG are now integrated. For M4A/MP4, select a trusted FFmpeg executable or place it on PATH or next to Olimpo_Recovery.exe (also supported in a `bin` subdirectory). For the unindexed WhatsApp MP4 profile, choose a compatible FAAD2 DLL under Options if audio is desired. Compatible local DLLs named `libfaad-2.dll`, `libfaad.dll` or `faad.dll` beside the EXE or in its `bin` directory are detected. They are not bundled.
-4. The JPEG quality setting defaults to automatic. The PNG width/channels setting is a hint, followed by inference. The maximum input file size defaults to 256 MiB and is adjustable to 1,024 MiB; large files require sufficient RAM.
+4. Optional: choose a folder containing healthy JPEG and/or H.264 MP4/MOV reference media in Options. Prefer files from the same encoder/device and settings as the damaged originals. Only codec configuration is reused, never reference image pixels, video frames or personal metadata. The program tries normal reconstruction first, then compatible references.
+5. The JPEG quality setting defaults to automatic. The PNG width/channels setting is a hint, followed by inference. The maximum input file size defaults to 256 MiB and is adjustable to 1,024 MiB; large files require sufficient RAM.
 
 ## What can be recovered?
 
@@ -15,13 +16,13 @@ The engine reconstructs the surviving suffix beyond the observed 153,605-byte en
 
 | Format | Strategy | Limitations |
 |---|---|---|
-| JPG/JPEG | Independent baseline JPEG entropy scan with standard Huffman tables, MCU synchronization, spatial correlation for inferred width and DC/quantization estimation | Standard Huffman, baseline interleaved color, common sampling; restart-marker streams, nonstandard Huffman tables and very small preserved suffixes may fail; color, orientation, geometry and initial rows may differ |
+| JPG/JPEG | Independent baseline JPEG entropy scan with standard Huffman tables, MCU synchronization, spatial correlation for inferred width and DC/quantization estimation | Supports standard Huffman and valid restart intervals; optional healthy baseline reference can supply nonstandard DHT/DQT. Short tails, progressive JPEG, unknown custom tables or unreliable geometry may still fail. Color, orientation, geometry and initial rows may differ |
 | PNG | Verified CRC IDAT chain and DEFLATE restart search; infer RGB/RGBA 8-bit scanline geometry and apply all five PNG filters with conservative transparency mask | Only confidently inferred profiles; missing dictionary/previous-line dependencies remain transparent; some screenshots are not recoverable |
-| MP4 | If final MOOV index remains intact, preserve original sample offsets/codecs and seek to a surviving indexed keyframe. Otherwise, use the tested H.264 848x480 WhatsApp scan profile | FFmpeg required; audio in fallback profile requires FAAD2. Missing indexed keyframes, other unindexed codecs, unsupported H.264 layout and damaged data can fail |
+| MP4 | If final MOOV index remains intact, preserve original sample offsets/codecs and seek to a surviving indexed keyframe. Otherwise, use the tested H.264 848x480 WhatsApp scan profile, or locate AVC runs and validate complete GOPs using surviving or reference SPS/PPS | FFmpeg required; audio in fallback profile requires FAAD2. The reference/embedded-profile method recodes strictly validated GOPs without sound and estimates timing. Missing profile data, unsupported layouts or damaged GOPs can still fail |
 | M4A | Recover AAC frames using preserved MOOV tables (tested mono, 44.1 kHz, single chunk profile) | FFmpeg required; other layouts may fail |
 | Fully encrypted or short input | Report **CLAVE_REQUERIDA** if the entire original file fits in the observed encrypted prefix | No surviving payload to reconstruct by this method; requires legitimate decryption or backup |
 
-The app only claims partial recovery when it writes and validates an output. The geometry, compression tables, colors, and times in reconstructed media are estimates, not proof of byte-perfect restoration. Some reconstructed images may be rotated or have a cropped top. A successfully parsed file may still have visual defects.
+Files renamed with a duplicate suffix (e.g. photo.jpg(1).gesd) are recognized. The app only claims partial recovery when it writes and validates an output. The geometry, compression tables, colors, and times in reconstructed media are estimates, not proof of byte-perfect restoration. Some reconstructed images may be rotated or have a cropped top. A successfully parsed file may still have visual defects.
 
 For files that need an actual key, the [Emsisoft STOP/Djvu decryptor](https://www.emsisoft.com/en/ransomware-decryption/stop-djvu/) may help only if a supported key exists. Use a copy. Olimpo does not collect or submit files or keys.
 
@@ -39,3 +40,4 @@ See [VALIDATION.md](VALIDATION.md) for exact test scope, limitations and outstan
 ## Security
 
 Process copies of files on a patched, clean system. Do not run executables from an infected drive. The program is offline, does not contact a ransomware server, does not guess keys, and never deletes originals. Output validation is not a guarantee that all data are authentic or complete. External decoders must come from trusted sources. Keep untouched originals even when partial reconstruction succeeds.
+

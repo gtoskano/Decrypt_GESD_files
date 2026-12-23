@@ -70,6 +70,7 @@ def reconstruct(d,hint=1242,channels=3):
     s,c,prefix,first=p.extract(d)
     if not prefix and first>p.KNOWN_PREFIX+4 and first-p.KNOWN_PREFIX<=65536:
         s=d[p.KNOWN_PREFIX:first-4]+s
+    saw_geometry=False
     for a,b in candidates(s):
         # Retain the verified filter-0 implementation as primary for width hint.
         if p.good_rows(a,b,hint*channels+1):
@@ -77,6 +78,7 @@ def reconstruct(d,hint=1242,channels=3):
             return out,dict(ancho=hint,filas=h,pixeles_validos=valid,pixeles_desconocidos=unknown,nota='Ancho supuesto, faltan filas iniciales; transparencia indica incertidumbre.')
         ranked=[]
         for g,w,ch,h in geometry(a,b,hint):
+            saw_geometry=True
             try:r=render(a,b,w,ch,h)
             except Exception:continue
             if r is not None:
@@ -85,4 +87,6 @@ def reconstruct(d,hint=1242,channels=3):
         _,w,ch,h,img,count,g,opaque=max(ranked,key=lambda x:x[0])
         out=io.BytesIO();Image.fromarray(img,'RGBA').save(out,'PNG')
         return out.getvalue(),dict(ancho=w,filas=h,canales_estimados=ch,pixeles_validos=count,pixeles_desconocidos=w*h-count,nota='Ancho/canales inferidos, filtros PNG reconstruidos; zonas dependientes de datos perdidos son transparentes.')
+    if saw_geometry:raise p.RecoveryError('PNG: se detectaron dimensiones candidatas, pero no se alcanzó el mínimo de píxeles verificables sin usar datos perdidos.')
     raise p.RecoveryError('No se pudo inferir geometría y filtros del PNG preservado.')
+

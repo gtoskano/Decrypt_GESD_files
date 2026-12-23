@@ -3,10 +3,13 @@ from pathlib import Path
 from dataclasses import dataclass
 from datetime import datetime,timezone
 from uuid import uuid4
-import csv,hashlib,io,json,os,shutil,sys,subprocess
+import csv,hashlib,io,json,os,shutil,sys,subprocess,re
 import png_recovery as png
 from video_recovery import recover_m4a,recover_mp4,indexed_mp4
 from jpeg_recovery import reconstruct as native_jpeg
+from jpeg_restart import reconstruct as restart_jpeg
+from jpeg_profiles import load_profiles
+from avc_reference import reconstruct as reference_mp4
 from png_general import reconstruct as native_png
 
 EXTENSIONS=('.png.gesd','.jpg.gesd','.jpeg.gesd','.m4a.gesd','.mp4.gesd')
@@ -18,6 +21,7 @@ class Settings:
     ffmpeg:str=''
     faad:str=''
     max_mib:int=256
+    reference_dir:str=''
 
 def nearby(names):
     base=Path(sys.executable).resolve().parent if getattr(sys,'frozen',False) else Path(__file__).resolve().parent
@@ -27,8 +31,12 @@ def nearby(names):
             if f.is_file():return str(f)
     return None
 
+def media_name(p):
+    m=re.fullmatch(r'(.+)\.(png|jpe?g|m4a|mp4)(\s*\(\d+\))?\.gesd',p.name,re.I)
+    if not m:return None
+    return m[1]+(m[3] or ''),m[2].lower()
 def suitable(p):
-    return p.name.lower().endswith(EXTENSIONS) and not p.is_symlink() and p.is_file()
+    return bool(media_name(p)) and not p.is_symlink() and p.is_file()
 def collect(folder):
     ps=[]
     for root,dirs,files in os.walk(folder,followlinks=False):
@@ -38,7 +46,20 @@ def collect(folder):
 def digest(d):return hashlib.sha256(d).hexdigest()
 
 def recover_jpeg(d,out,settings):
-    img,meta=native_jpeg(d,settings.jpeg_quality)
+    try:img,meta=native_jpeg(d,settings.jpeg_quality)
+    except png.RecoveryError as initial:
+        try:img,meta=restart_jpeg(d,settings.jpeg_quality)
+        except png.RecoveryError as restart:
+            for ref in load_profiles(settings.reference_dir):
+                try:
+                    img,meta=native_jpeg(d,settings.jpeg_quality,ref)
+                    break
+                except png.RecoveryError:
+                    try:
+                        img,meta=restart_jpeg(d,settings.jpeg_quality,ref)
+                        break
+                    except png.RecoveryError:continue
+            else:raise png.RecoveryError(f"{initial} Reinicios: {restart} Una referencia JPEG compatible puede ayudar si faltan tablas DHT/DQT.") from initial
     with out.open('xb') as f:f.write(img)
     return meta
 
@@ -54,7 +75,7 @@ def recover_file(p,out,settings):
         if len(d)<=png.KNOWN_PREFIX+png.FOOTER:
             result['estado']='CLAVE_REQUERIDA'
             raise png.RecoveryError('El archivo cabe por completo en el prefijo cifrado observado; no hay sufijo recuperable por reconstrucción. Se necesita una clave válida o respaldo.')
-        ext=p.name.lower().removesuffix('.gesd').rsplit('.',1)[-1]
+        ext=media_name(p)[1]
         if ext=='png':
             recovered,meta=native_png(d,settings.width,settings.channels)
             with out.open('xb') as f:f.write(recovered)
@@ -65,7 +86,11 @@ def recover_file(p,out,settings):
             if ext=='m4a':meta=recover_m4a(d,out,ffmpeg)
             else:
                 try:meta=indexed_mp4(d,out,ffmpeg)
-                except png.RecoveryError:meta=recover_mp4(d,out,ffmpeg,settings.faad or nearby(('libfaad-2.dll','libfaad.dll','faad.dll','libfaad.so.2')))
+                except png.RecoveryError:
+                    try:meta=recover_mp4(d,out,ffmpeg,settings.faad or nearby(('libfaad-2.dll','libfaad.dll','faad.dll','libfaad.so.2')))
+                    except png.RecoveryError as initial:
+                        try:meta=reference_mp4(d,out,ffmpeg,settings.reference_dir)
+                        except png.RecoveryError as ref:raise png.RecoveryError(f'{initial} Referencias AVC: {ref}') from initial
         if digest(p.read_bytes())!=h:raise png.RecoveryError('La entrada cambió durante el análisis.')
         result.update(meta,estado='RECUPERACION_PARCIAL',salida=out.name,sha256_salida=digest(out.read_bytes()))
     except Exception as exc:
@@ -74,6 +99,8 @@ def recover_file(p,out,settings):
 
 def run(files,dest,settings,progress=lambda *a:None,cancel=lambda:False):
     if not 1<=settings.width<=10000 or settings.channels not in (3,4) or not 0<=settings.jpeg_quality<=100 or not 1<=settings.max_mib<=1024:raise ValueError('Opciones fuera de rango.')
+    if settings.reference_dir and not Path(settings.reference_dir).is_dir():raise ValueError('Carpeta de referencia inexistente.')
+    load_profiles.cache_clear()
     files=list(dict.fromkeys(Path(p).resolve() for p in files if suitable(Path(p))))
     if not files:raise ValueError('No hay archivos reconocidos.')
     dest=Path(dest).resolve()
@@ -83,8 +110,8 @@ def run(files,dest,settings,progress=lambda *a:None,cancel=lambda:False):
     for i,p in enumerate(files,1):
         if cancel():break
         progress(i-1,len(files),p.name,None)
-        stem=Path(p.name[:-5]);out=run_dir/(stem.stem+'_RECUPERACION_PARCIAL'+stem.suffix.lower())
-        if out.exists():out=run_dir/(stem.stem+'_'+uuid4().hex[:8]+'_RECUPERACION_PARCIAL'+stem.suffix.lower())
+        stem,ext=media_name(p);out=run_dir/(stem+'_RECUPERACION_PARCIAL.'+ext)
+        if out.exists():out=run_dir/(stem+'_'+uuid4().hex[:8]+'_RECUPERACION_PARCIAL.'+ext)
         r=recover_file(p,out,settings)
         # An output that fails validation is never offered as a recovered file.
         if r['estado']!='RECUPERACION_PARCIAL' and out.exists():out.unlink()
@@ -101,4 +128,5 @@ def write_report(run_dir,results,total):
         for r in results:
             w.writerow({k:"'"+v if isinstance(v,str) and v.startswith(('=','+','-','@','\t','\r')) else v for k,v in r.items()})
     with (run_dir/'resultados.json').open('w',encoding='utf-8') as f:
-        json.dump(dict(version='0.3.0-alpha',solicitados=total,procesados=len(results),resultados=results),f,ensure_ascii=False,indent=2)
+        json.dump(dict(version='0.4.0-alpha',solicitados=total,procesados=len(results),resultados=results),f,ensure_ascii=False,indent=2)
+
