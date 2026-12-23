@@ -1,4 +1,6 @@
-# Olimpo Recovery 0.2.0-alpha
+# Olimpo Recovery 0.2.1-alpha
+
+**UI hotfix:** The start button now sits above the scrollable file table, so smaller Windows screens cannot hide it beneath the list. Added geometry checks to Windows smoke tests.
 
 Experimental Windows x64 GUI for **partial recovery, not decryption**, of media affected by the STOP/Djvu GESD profile.
 

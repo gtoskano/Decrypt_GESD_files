@@ -110,4 +110,4 @@ def write_report(run_dir,results,total):
         for r in results:
             w.writerow({k:"'"+v if isinstance(v,str) and v.startswith(('=','+','-','@','\t','\r')) else v for k,v in r.items()})
     with (run_dir/'resultados.json').open('w',encoding='utf-8') as f:
-        json.dump(dict(version='0.2.0-alpha',solicitados=total,procesados=len(results),resultados=results),f,ensure_ascii=False,indent=2)
+        json.dump(dict(version='0.2.1-alpha',solicitados=total,procesados=len(results),resultados=results),f,ensure_ascii=False,indent=2)

@@ -10,7 +10,7 @@
 1. Download and extract the source package into an ordinary folder. Use copies of the encrypted files, isolated from the infected system. Never execute programs from an affected USB.
 2. Install Python 3.10+ with Tcl/Tk (Python 3.12 recommended) from [python.org](https://www.python.org/downloads/). Double-click `Iniciar_Olimpo.cmd` to start the source edition. Alternatively, run `python app.py`.
 3. Select files (multiple selection is supported) or a directory. Select a separate output directory. Configure necessary dependencies under **Opciones y dependencias**.
-4. Click **Recuperar archivos**. A unique subdirectory contains new files marked `_RECUPERACION_PARCIAL`, plus CSV/JSON reports. A failed/unsupported file is reported, not presented as recovered. Do not delete your encrypted copies, even if an output opens.
+4. Click **INICIAR RECUPERACIÓN**, displayed above the scrollable file list. A unique subdirectory contains new files marked `_RECUPERACION_PARCIAL`, plus CSV/JSON reports. A failed/unsupported file is reported, not presented as recovered. Do not delete your encrypted copies, even if an output opens.
 
 ## Supported profiles / Perfiles admitidos
 

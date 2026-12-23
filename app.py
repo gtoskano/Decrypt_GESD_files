@@ -9,7 +9,7 @@ BG='#f0f4fa'; INK='#142942'; BLUE='#176ba0'
 class App(tk.Tk):
     def __init__(self):
         super().__init__()
-        self.title('Olimpo Recovery • GESD');self.geometry('940x640');self.minsize(810,540)
+        self.title('Olimpo Recovery • GESD');self.geometry('940x640');self.minsize(760,460)
         self.configure(bg=BG);self.files=[];self.events=queue.Queue();self.stop=threading.Event();self.busy=False;self.last=None
         self.dest=tk.StringVar();self.width=tk.StringVar(value='1242');self.channels=tk.StringVar(value='3');self.quality=tk.StringVar(value='97')
         self.ffmpeg=tk.StringVar();self.faad=tk.StringVar();self.jpeg=tk.StringVar()
@@ -21,9 +21,9 @@ class App(tk.Tk):
         self.style.map('Primary.TButton',background=[('disabled','#a3b7c8'),('active','#125782')])
         self.style.configure('Treeview',rowheight=28,font=('Segoe UI',10));self.style.configure('Treeview.Heading',font=('Segoe UI',10,'bold'))
         header=tk.Frame(self,bg=INK);header.pack(fill='x')
-        tk.Label(header,text='OLIMPO  /  RECOVERY',font=('Segoe UI',21,'bold'),fg='white',bg=INK).pack(anchor='w',padx=24,pady=(16,0))
-        tk.Label(header,text='Recuperación local de archivos GESD  •  Versión experimental 0.2',font=('Segoe UI',10),fg='#afc9e2',bg=INK).pack(anchor='w',padx=25,pady=(3,15))
-        body=ttk.Frame(self,padding=(20,12));body.pack(fill='both',expand=True)
+        tk.Label(header,text='OLIMPO  /  RECOVERY',font=('Segoe UI',21,'bold'),fg='white',bg=INK).pack(anchor='w',padx=20,pady=(8,0))
+        tk.Label(header,text='Recuperación local de archivos GESD  •  Versión experimental 0.2.1',font=('Segoe UI',10),fg='#afc9e2',bg=INK).pack(anchor='w',padx=21,pady=(1,8))
+        body=ttk.Frame(self,padding=(16,8));body.pack(fill='both',expand=True)
         top=ttk.Frame(body);top.pack(fill='x',pady=(0,8))
         ttk.Label(top,text='1. Archivos cifrados',font=('Segoe UI',12,'bold')).pack(side='left')
         ttk.Label(top,textvariable=self.num).pack(side='right')
@@ -31,25 +31,25 @@ class App(tk.Tk):
         self.controls=[]
         for label,cmd in [('Agregar archivos',self.add_files),('Agregar carpeta',self.add_folder),('Quitar seleccionados',self.remove),('Vaciar lista',self.clear)]:
             b=ttk.Button(bar,text=label,command=cmd);b.pack(side='left',padx=(0,6));self.controls.append(b)
-        area=ttk.Frame(body);area.pack(fill='both',expand=True)
-        self.tree=ttk.Treeview(area,columns=('file','state','detail'),show='headings',selectmode='extended')
+        ttk.Label(body,text='2. Carpeta de destino',font=('Segoe UI',12,'bold')).pack(anchor='w',pady=(5,4))
+        dest=ttk.Frame(body);dest.pack(fill='x')
+        e=ttk.Entry(dest,textvariable=self.dest);e.pack(side='left',fill='x',expand=True);self.controls.append(e)
+        b=ttk.Button(dest,text='Examinar…',command=self.choose_dest);b.pack(side='left',padx=(8,0));self.controls.append(b)
+        opt=ttk.Frame(body);opt.pack(fill='x',pady=(6,4))
+        ttk.Label(opt,text='PNG, JPG/JPEG, M4A y MP4  ·  Perfiles limitados; no descifra claves.').pack(side='left')
+        b=ttk.Button(opt,text='Opciones y dependencias',command=self.options);b.pack(side='right');self.controls.append(b)
+        actions=ttk.Frame(body);actions.pack(fill='x',pady=(3,8))
+        self.start=ttk.Button(actions,text='▶ INICIAR RECUPERACIÓN',style='Primary.TButton',command=self.begin);self.start.pack(side='left',fill='x',expand=True)
+        self.cancel=ttk.Button(actions,text='Detener',command=self.stop.set,state='disabled');self.cancel.pack(side='left',padx=6)
+        self.open=ttk.Button(actions,text='Abrir resultados',command=self.open_results,state='disabled');self.open.pack(side='right')
+        self.progress=ttk.Progressbar(body,mode='determinate');self.progress.pack(fill='x',pady=(0,6))
+        ttk.Label(body,textvariable=self.status,wraplength=830).pack(anchor='w')
+        area=ttk.Frame(body);area.pack(fill='both',expand=True,pady=(8,0))
+        self.tree=ttk.Treeview(area,columns=('file','state','detail'),show='headings',selectmode='extended',height=3)
         for n,label,w in [('file','Archivo',365),('state','Estado',145),('detail','Resultado',335)]:
             self.tree.heading(n,text=label);self.tree.column(n,width=w,stretch=n!='state')
         scroll=ttk.Scrollbar(area,orient='vertical',command=self.tree.yview);self.tree.configure(yscrollcommand=scroll.set)
         self.tree.pack(side='left',fill='both',expand=True);scroll.pack(side='right',fill='y')
-        ttk.Label(body,text='2. Carpeta de destino',font=('Segoe UI',12,'bold')).pack(anchor='w',pady=(12,5))
-        dest=ttk.Frame(body);dest.pack(fill='x')
-        e=ttk.Entry(dest,textvariable=self.dest);e.pack(side='left',fill='x',expand=True);self.controls.append(e)
-        b=ttk.Button(dest,text='Examinar…',command=self.choose_dest);b.pack(side='left',padx=(8,0));self.controls.append(b)
-        opt=ttk.Frame(body);opt.pack(fill='x',pady=(10,8))
-        ttk.Label(opt,text='PNG, JPG/JPEG, M4A y MP4  ·  Perfiles limitados; no descifra claves.').pack(side='left')
-        b=ttk.Button(opt,text='Opciones y dependencias',command=self.options);b.pack(side='right');self.controls.append(b)
-        self.progress=ttk.Progressbar(body,mode='determinate');self.progress.pack(fill='x',pady=(0,6))
-        ttk.Label(body,textvariable=self.status,wraplength=830).pack(anchor='w')
-        actions=ttk.Frame(body);actions.pack(fill='x',pady=(12,0))
-        self.start=ttk.Button(actions,text='Recuperar archivos',style='Primary.TButton',command=self.begin);self.start.pack(side='left')
-        self.cancel=ttk.Button(actions,text='Detener tras el archivo actual',command=self.stop.set,state='disabled');self.cancel.pack(side='left',padx=6)
-        self.open=ttk.Button(actions,text='Abrir resultados',command=self.open_results,state='disabled');self.open.pack(side='right')
         self.protocol('WM_DELETE_WINDOW',self.close);self.after(80,self.poll)
     def refresh(self):
         self.tree.delete(*self.tree.get_children())
@@ -127,5 +127,13 @@ if __name__=='__main__':
         root=App();root.update()
         assert root.tree['columns']==('file','state','detail')
         assert root.winfo_exists()
+        for width,height in [(940,640),(900,500),(1366,690)]:
+            root.geometry(f'{width}x{height}')
+            root.update_idletasks();root.update()
+            assert root.start.winfo_ismapped(), f'Recovery button hidden at {width}x{height}'
+            assert root.start.winfo_height()>10
+            assert root.start.winfo_rooty()+root.start.winfo_height() <= root.winfo_rooty()+root.winfo_height(), 'Recovery button clipped'
+            assert root.start.winfo_rootx() >= root.winfo_rootx()
+            assert root.tree.winfo_rooty() >= root.start.winfo_rooty()+root.start.winfo_height(), 'Tree overlaps action'
         root.destroy()
     else:App().mainloop()
