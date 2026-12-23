@@ -1,4 +1,4 @@
-# Olimpo Recovery
+# Decrypt_GESD_files — Olimpo Recovery
 
 **Experimental local partial recovery for STOP/Djvu (.GESD) affected media.**  
 **Recuperación parcial local de archivos multimedia afectados por STOP/Djvu (.GESD).**
@@ -43,7 +43,7 @@ The source edition works with Python already installed. For a Python-independent
 
 Run that command from a trusted Windows development environment with Python 3.12. It installs build dependencies, runs synthetic tests, and builds `dist\Olimpo_Recovery.exe` (one-file GUI) plus prints SHA-256. FFmpeg, optional FAAD2 and the optional JPEG module remain separate, so the EXE itself does not distribute those dependencies.
 
-Alternatively, in your GitHub repository go to **Actions → Windows build → Run workflow** (or push to main). The workflow produces the executable and checksum in its downloadable artifact. The workflow/build recipe has been prepared but **not yet run on Windows**. The result must be smoke-tested on Windows before public Release; no signed binary is included in the current package.
+Alternatively, in your GitHub repository go to **Actions → Windows build → Run workflow** (or push to main). The workflow produces the executable and checksum in its downloadable artifact. The [first Windows build](https://github.com/gtoskano/Decrypt_GESD_files/actions/runs/51441968223) completed successfully, including a GUI startup smoke test. The initial public pre-release is experimental and unsigned; the app’s recovery functionality with external components still requires Windows acceptance testing. The release workflow publishes the initial alpha only after a successful build, without replacing an existing release.
 
 ## Validation / Validación
 

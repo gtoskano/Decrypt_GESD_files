@@ -20,7 +20,7 @@ Four standard-library tests passed on Linux: invalid input preserved, unique run
 
 ## Pending
 
-- Windows EXE compilation and graphical smoke test in GitHub Actions; user acceptance test on a real Windows desktop.
+- Windows EXE compilation and GUI startup smoke test passed in [workflow run 1](https://github.com/gtoskano/Decrypt_GESD_files/actions/runs/51441968223). Full recovery acceptance test on a real Windows desktop is pending.
 - Windows FAAD2 DLL interface and external JPEG plugin packaging/permission.
 - Synthetic end-to-end positive test fixtures for each media profile and fuzzing untrusted input.
 - Larger, diverse files, other STOP/Djvu variants, arbitrary geometry and codec profiles.

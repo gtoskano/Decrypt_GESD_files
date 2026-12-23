@@ -28,3 +28,26 @@ jobs:
           path: |
             dist/Olimpo_Recovery.exe
             dist/SHA256SUMS.txt
+  prerelease:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    needs: windows
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: Olimpo-Recovery-Windows-x64
+          path: release
+      - name: Publish initial experimental pre-release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if gh release view v0.2.0-alpha --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "Pre-release already exists; not replacing published assets."
+          else
+            gh release create v0.2.0-alpha release/Olimpo_Recovery.exe release/SHA256SUMS.txt \
+              --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --prerelease \
+              --title "Olimpo Recovery 0.2.0-alpha (Windows x64)" --notes-file RELEASE_NOTES.md
+          fi
