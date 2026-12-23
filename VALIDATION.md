@@ -1,29 +1,30 @@
-# Validation — 0.2.0-alpha
+# Validation — 0.3.0-alpha
 
-## Regression (Linux, private media, not distributed)
+## Private-media regression (local Linux, samples not distributed)
 
-The integrated engine produced decodable partial output for 24 of 24 private test inputs. Source SHA-256 was checked before accepting each result. These results describe the tested profiles only, not general success rates.
+The integrated native JPEG engine and expanded PNG/MP4 support were tested on 31 unique real input samples:
 
-| Format | Inputs | Partial outputs | Verification |
-|---|---:|---:|---|
-| PNG | 9 | 9 | CRC-checked surviving chunks, PNG decode/row length |
-| JPEG | 12 | 12 | External JPEG_Recovery adapter and Pillow full load; quality 92 or 97 chosen per source; not exact color or geometry |
-| M4A | 1 | 1 | 2325 intact AAC samples; 414 skipped; FFmpeg decode |
-| MP4 | 2 | 2 | H.264 + AAC decode via FFmpeg; 1249 and 2727 frames, assumed 30 fps; audio length approximately 39.59 and 88.96 s; visual sync not independently confirmed |
-| **Total** | **24** | **24** | **Partial reconstruction, not decryption** |
+| Format | Test inputs | Partial recovery | Not recovered |
+|---|---:|---:|---:|
+| JPEG | 13 | 12 | 1 — fully encrypted/short profile |
+| PNG | 14 | 13 | 1 — no confidently reconstructible pixels from preserved suffix |
+| M4A | 1 | 1 | 0 |
+| MP4 | 3 | 3 | 0 |
+| Total | 31 | 29 | 2 |
 
-The original JPEG test used externally obtained code; the project distributes only an optional adapter. The Linux MP4 audio profile used libfaad.so.2. No private files, personal media, filenames or hashes are included here.
+All 24 original samples still produced partial outputs; five newly supplied files also produced partial outputs (four PNGs, one MP4). JPEG widths/heights matched the previously reconstructed reference results for all 12 large JPEGs; visual comparison showed recognizable recovered content. No filename-specific profiles or external JPEG recovery engine are used. Quality was estimated automatically on the 12 JPEGs. PNG screenshot reconstruction also validated visual layout on two new 720-pixel-wide samples. The third new screenshot did not provide enough reliable filter/predictor data to produce pixels; it was not counted as recovered. The short JPEG sample had the GESD marker but no surviving JPEG EOI after the observed prefix; it was not counted as recovered.
 
-## Synthetic automated tests
+The independent test of indexed MP4 used a synthetic 640×360, 25 fps video with an AAC soundtrack, 9 seconds in total, a simulated damaged header/prefix and an intact trailing MOOV. Output preserved 8 seconds of video/audio and passed FFmpeg decoding checks. This is not a test of the two other unindexed videos reported as failed.
 
-Four standard-library tests passed on Linux: invalid input preserved, unique run directory, ADTS header length, invalid H.264 length rejected. Python modules compile. These tests do not establish broad media support.
+## Batch report supplied by user (previous version)
+
+198 files: 3 partial outputs; 75 JPEG dependency errors; 113 short inputs (all under 153,939 bytes); 4 PNG profile failures; 2 unindexed MP4 profile failures; 1 file exceeding old 64 MiB limit. These report entries are not source media, so the revised recovery cannot be verified against all 198 files until a new batch is run.
 
 ## Pending
 
-- Windows EXE compilation and GUI startup smoke test passed in [workflow run 1](https://github.com/gtoskano/Decrypt_GESD_files/actions/runs/51441968223). Full recovery acceptance test on a real Windows desktop is pending.
-- Windows FAAD2 DLL interface and external JPEG plugin packaging/permission.
-- Synthetic end-to-end positive test fixtures for each media profile and fuzzing untrusted input.
-- Larger, diverse files, other STOP/Djvu variants, arbitrary geometry and codec profiles.
-- Confirm original time base, color, orientation, audio sync and any missing portions against known-good references.
+- Re-run all 198 files with the revised Windows build; different content profiles may still fail.
+- Validate Windows FAAD2 DLL ABI and MP4 audio timing on user's machine.
+- Obtain remaining failing PNG/MP4 source samples, if available.
+- Actual decryption of fully encrypted files requires a legitimate decryption key or another copy.
 
-Do not publish a production-ready claim based on these tests.
+Synthetic tests cover invalid input safety, separate output directories, ADTS size, invalid H.264 length, fully encrypted classification, independent JPEG recovery and (when FFmpeg is available) indexed MP4. Real media samples are never published.

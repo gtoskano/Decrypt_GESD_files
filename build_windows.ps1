@@ -1,7 +1,7 @@
 $ErrorActionPreference = 'Stop'
 Set-Location $PSScriptRoot
 # Build on Windows, not from Linux. Python 3.12 recommended.
-python -m pip install pyinstaller==6.16.0 Pillow==11.3.0
+python -m pip install pyinstaller==6.16.0 Pillow==11.3.0 numpy==2.2.6
 if ($LASTEXITCODE -ne 0) { throw 'Dependencies failed' }
 python -m unittest discover -s tests -v
 if ($LASTEXITCODE -ne 0) { throw 'Tests failed' }

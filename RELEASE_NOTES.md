@@ -1,17 +1,10 @@
-# Olimpo Recovery 0.2.1-alpha
+# Olimpo Recovery 0.3.0-alpha — general recovery
 
-**UI hotfix:** The start button now sits above the scrollable file table, so smaller Windows screens cannot hide it beneath the list. Added geometry checks to Windows smoke tests.
+- Built-in independent JPEG reconstruction (no external JPEG module), auto quality estimation and geometry inference.
+- PNG: automatic scanline geometry detection, all five PNG filters with transparent uncertain pixels.
+- MP4: intact MOOV index recovery for other resolutions/codecs, plus existing indexless profile.
+- 256 MiB default input limit, adjustable to 1 GiB; classify fully encrypted/short inputs separately.
+- Local regression: 29 partial reconstructions of 31 real test inputs, including all 24 previous samples and five new samples. Two sources did not provide data that could be safely reconstructed. Synthetic indexed MP4 and JPEG positive tests.
+- No decryption keys are generated or guessed. Retain originals. FFmpeg and optional FAAD2 are still separate trusted dependencies for multimedia. See README and VALIDATION for limits; the full 198-file batch is not yet retested.
 
-Experimental Windows x64 GUI for **partial recovery, not decryption**, of media affected by the STOP/Djvu GESD profile.
-
-- Select multiple files or a folder, choose output destination, and recover to a new run directory.
-- No network calls, no modification of input files, no ransom payment.
-- PNG reconstruction works without external dependencies in the Windows EXE.
-- M4A and MP4 require local FFmpeg. MP4 audio additionally requires compatible FAAD2. JPEG uses the optional external JPEG_Recovery adapter; it is not bundled.
-- The tested profiles produced partial outputs on 24 private samples in Linux. The Windows EXE is built and GUI-smoke-tested in GitHub Actions. Real Windows recovery with external components remains to be tested.
-- No private samples or unlicensed third-party recovery code are bundled.
-- Keep original files, use copies in an isolated, patched environment, and verify output manually. Colors, geometry, timing, metadata and encrypted portions may be missing or inaccurate.
-
-`SHA256SUMS.txt` contains the executable checksum. The binary is unsigned. Do not bypass security warnings; if in doubt, inspect and build the open source code yourself.
-
-**Spanish:** Esta versión preliminar reconstruye datos multimedia que sobrevivieron al cifrado. No promete descifrar archivos GESD ni recuperar el 100 % de los datos. Consulta el README antes de usarla.
+**Windows x64 experimental build.** The executable is unsigned; verify the included SHA-256 checksum and build from source if in doubt.

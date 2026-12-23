@@ -95,6 +95,7 @@ def ffmpeg_run(exe,args):
     kw={'creationflags':getattr(subprocess,'CREATE_NO_WINDOW',0)} if os.name=='nt' else {}
     r=subprocess.run([str(exe),'-nostdin','-hide_banner','-v','error',*map(str,args)],stdout=subprocess.PIPE,stderr=subprocess.PIPE,timeout=600,**kw)
     if r.returncode:raise RecoveryError('FFmpeg: '+r.stderr.decode(errors='replace')[-500:])
+    return r.stdout
 def verify(exe,p):
     ffmpeg_run(exe,['-xerror','-err_detect','explode','-i',p,'-map','0:v?','-map','0:a?','-f','null','-'])
 
@@ -161,3 +162,84 @@ def recover_m4a(data,out,ffmpeg):
         aa.write_bytes(b''.join(frames));ffmpeg_run(ffmpeg,['-f','aac','-i',aa,'-c:a','copy','-movflags','+faststart',tmp]);verify(ffmpeg,tmp)
         with out.open('xb') as f:f.write(tmp.read_bytes())
     return {'muestras_aac':len(frames),'muestras_omitidas':discard,'duracion_s':round(len(frames)*1024/44100,3)}
+
+def indexed_mp4(data,out,ffmpeg):
+    """For MP4 with intact final movie index: seek past encrypted samples.
+
+    Restore container structure with original offsets, but never expose the
+    zeroed/encrypted prefix as media. FFmpeg validates all output streams.
+    """
+    d=data[:-FOOTER];idx=d.rfind(b'moov')
+    if idx<KNOWN_PREFIX or idx<4 or uint(d,idx-4)!=len(d)-(idx-4):
+        raise RecoveryError('MOOV final intacto no encontrado.')
+    start=idx-4
+    video=None
+    for k,a,b in boxes(d,idx+4,len(d)):
+        if k!=b'trak':continue
+        ma,me=one_box(d,a,b,b'mdia')
+        ha,he=one_box(d,ma,me,b'hdlr')
+        if d[ha+8:ha+12]!=b'vide':continue
+        mh,mhe=one_box(d,ma,me,b'mdhd')
+        scale=uint(d,mh+(20 if d[mh]==1 else 12))
+        if not scale:raise RecoveryError('Escala de tiempo omitida.')
+        mi,mie=one_box(d,ma,me,b'minf');sa,se=one_box(d,mi,mie,b'stbl')
+        sz,sze=one_box(d,sa,se,b'stsz');sc,sce=one_box(d,sa,se,b'stsc');tt,tte=one_box(d,sa,se,b'stts')
+        num=uint(d,sz+8);fixed=uint(d,sz+4)
+        if not 0<num<=2000000 or (not fixed and sze-sz!=12+num*4):raise RecoveryError('Tabla de muestras no válida.')
+        cos=[(k,a,b) for k,a,b in boxes(d,sa,se) if k in (b'stco',b'co64')]
+        if len(cos)!=1:raise RecoveryError('Tabla de offsets no válida.')
+        k,co,ce=cos[0];nco=uint(d,co+4);step=4 if k==b'stco' else 8
+        if not 0<nco<=num or ce-co!=8+nco*step:raise RecoveryError('Offsets de chunks inválidos.')
+        nsc=uint(d,sc+4);nt=uint(d,tt+4)
+        if not 0<nsc<=nco or sce-sc!=8+12*nsc or not 0<nt<=num or tte-tt!=8+8*nt:raise RecoveryError('Índice de muestras no válido.')
+        sts=[(uint(d,sc+8+i*12),uint(d,sc+12+i*12)) for i in range(nsc)]
+        if sts[0][0]!=1 or any(s<=0 for _,s in sts) or any(x[0]>=y[0] for x,y in zip(sts,sts[1:])):raise RecoveryError('Tabla STSC incompatible.')
+        ss=[(a,b) for k,a,b in boxes(d,sa,se) if k==b'stss']
+        sync=None
+        if ss:
+            x,y=ss[0];n=uint(d,x+4)
+            if not 0<n<=num or y-x!=8+n*4:raise RecoveryError('Tabla de keyframes inválida.')
+            sync={uint(d,x+8+4*i) for i in range(n)}
+        i=0;scidx=0;first=None
+        for j in range(nco):
+            while scidx+1<nsc and j+1>=sts[scidx+1][0]:scidx+=1
+            pos=int.from_bytes(d[co+8+j*step:co+8+(j+1)*step],'big')
+            for _ in range(sts[scidx][1]):
+                if i>=num:raise RecoveryError('Tabla STSC excede muestras.')
+                size=fixed or uint(d,sz+12+4*i)
+                if pos>=KNOWN_PREFIX and pos+size<=start and (sync is None or i+1 in sync):
+                    first=i;break
+                pos+=size;i+=1
+            if first is not None:break
+        if first is None:raise RecoveryError('No se encontró fotograma clave intacto en el índice.')
+        remain=first;ticks=0
+        for j in range(nt):
+            c=uint(d,tt+8+j*8);delta=uint(d,tt+12+j*8);take=min(remain,c)
+            ticks+=take*delta;remain-=take
+            if remain==0:break
+        if remain:raise RecoveryError('Tabla de tiempos truncada.')
+        video=(ticks/scale,first);break
+    if video is None:raise RecoveryError('Pista de video no encontrada.')
+    ftyp=b'\0\0\0\x18ftypisom\0\0\x02\0isomiso2'
+    if start<=len(ftyp)+8 or start>=2**32:raise RecoveryError('MDAT fuera de rango.')
+    # Create an offset-preserving container. Original encrypted bytes are not used.
+    with TemporaryDirectory(prefix='olimpo_index_') as td:
+        src=Path(td)/'indexed.mp4';tmp=Path(td)/'rec.mp4'
+        with src.open('wb') as f:
+            f.write(ftyp);f.write((start-len(ftyp)).to_bytes(4,'big')+b'mdat')
+            f.write(bytes(KNOWN_PREFIX-f.tell()));f.write(d[KNOWN_PREFIX:])
+        ts,first=video
+        # Start at/after the first fully clear indexed keyframe; if audio
+        # preroll or seek rounding includes damaged packets, verification rejects.
+        for extra in (0.0,0.001,0.1,1.,2.):
+            try:
+                ffmpeg_run(ffmpeg,['-y','-ss',f'{ts+extra:.6f}','-i',src,'-map','0:v:0','-map','0:a?','-c','copy','-avoid_negative_ts','make_zero','-movflags','+faststart',tmp])
+                verify(ffmpeg,tmp)
+                if tmp.stat().st_size<1024:continue
+                # Verify nonempty video, not merely a container.
+                frame_md5=ffmpeg_run(ffmpeg,['-xerror','-i',tmp,'-map','0:v:0','-frames:v','1','-f','framemd5','-'])
+                if not any(line and not line.startswith(b'#') for line in frame_md5.splitlines()):continue
+                with out.open('xb') as f:f.write(tmp.read_bytes())
+                return dict(perfil='MP4 con índice MOOV preservado',tiempo_inicial_estimado_s=round(ts+extra,3),muestras_video_omitidas=first,nota='Índice y codecs originales preservados; se descarta el prefijo cifrado.')
+            except RecoveryError:continue
+        raise RecoveryError('MP4 indexado: no se pudo validar remultiplexación posterior al prefijo.')

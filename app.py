@@ -11,8 +11,8 @@ class App(tk.Tk):
         super().__init__()
         self.title('Olimpo Recovery • GESD');self.geometry('940x640');self.minsize(760,460)
         self.configure(bg=BG);self.files=[];self.events=queue.Queue();self.stop=threading.Event();self.busy=False;self.last=None
-        self.dest=tk.StringVar();self.width=tk.StringVar(value='1242');self.channels=tk.StringVar(value='3');self.quality=tk.StringVar(value='97')
-        self.ffmpeg=tk.StringVar();self.faad=tk.StringVar();self.jpeg=tk.StringVar()
+        self.dest=tk.StringVar();self.width=tk.StringVar(value='1242');self.channels=tk.StringVar(value='3');self.quality=tk.StringVar(value='0')
+        self.ffmpeg=tk.StringVar();self.faad=tk.StringVar();self.max_mib=tk.StringVar(value='256')
         self.status=tk.StringVar(value='Selecciona los archivos .gesd que quieras recuperar.');self.num=tk.StringVar(value='0 archivos')
         self.style=ttk.Style(self);self.style.theme_use('clam')
         self.style.configure('TFrame',background=BG);self.style.configure('TLabel',background=BG,foreground=INK,font=('Segoe UI',10))
@@ -22,7 +22,7 @@ class App(tk.Tk):
         self.style.configure('Treeview',rowheight=28,font=('Segoe UI',10));self.style.configure('Treeview.Heading',font=('Segoe UI',10,'bold'))
         header=tk.Frame(self,bg=INK);header.pack(fill='x')
         tk.Label(header,text='OLIMPO  /  RECOVERY',font=('Segoe UI',21,'bold'),fg='white',bg=INK).pack(anchor='w',padx=20,pady=(8,0))
-        tk.Label(header,text='Recuperación local de archivos GESD  •  Versión experimental 0.2.1',font=('Segoe UI',10),fg='#afc9e2',bg=INK).pack(anchor='w',padx=21,pady=(1,8))
+        tk.Label(header,text='Recuperación local de archivos GESD  •  Versión experimental 0.3',font=('Segoe UI',10),fg='#afc9e2',bg=INK).pack(anchor='w',padx=21,pady=(1,8))
         body=ttk.Frame(self,padding=(16,8));body.pack(fill='both',expand=True)
         top=ttk.Frame(body);top.pack(fill='x',pady=(0,8))
         ttk.Label(top,text='1. Archivos cifrados',font=('Segoe UI',12,'bold')).pack(side='left')
@@ -71,7 +71,7 @@ class App(tk.Tk):
     def options(self):
         w=tk.Toplevel(self);w.title('Opciones');w.geometry('700x380');w.transient(self);w.grab_set()
         f=ttk.Frame(w,padding=16);f.pack(fill='both',expand=True)
-        for i,(label,var,kind) in enumerate([('Ancho PNG supuesto',self.width,''),('Canales PNG (3 o 4)',self.channels,''),('Calidad JPEG estimada (1–100)',self.quality,''),('FFmpeg (ejecutable)',self.ffmpeg,'file'),('FAAD2 (DLL, opcional para MP4 con audio)',self.faad,'file'),('JPEG_Recovery (carpeta confiable)',self.jpeg,'dir')]):
+        for i,(label,var,kind) in enumerate([('Ancho PNG supuesto',self.width,''),('Canales PNG (3 o 4)',self.channels,''),('Calidad JPEG (0=automática, 1–100 manual)',self.quality,''),('FFmpeg (ejecutable)',self.ffmpeg,'file'),('FAAD2 (DLL, opcional para MP4 con audio)',self.faad,'file'),('Límite por archivo (MiB)',self.max_mib,'')]):
             ttk.Label(f,text=label).grid(row=i,column=0,sticky='w',pady=5);ttk.Entry(f,textvariable=var,width=33).grid(row=i,column=1,sticky='ew',padx=6)
             if kind:
                 def choose(v=var,k=kind):
@@ -79,14 +79,14 @@ class App(tk.Tk):
                     if p:v.set(p)
                 ttk.Button(f,text='…',command=choose).grid(row=i,column=2)
         f.columnconfigure(1,weight=1)
-        ttk.Label(f,text='Solo el motor PNG no requiere dependencias externas. Los demás perfiles necesitan los componentes descritos en el README. Utiliza únicamente programas de fuentes confiables.',wraplength=625).grid(row=6,column=0,columnspan=3,sticky='w',pady=12)
+        ttk.Label(f,text='PNG y JPEG están integrados. M4A/MP4 requieren FFmpeg; FAAD2 permite recuperar sonido en MP4 sin índice. Usa solo dependencias confiables. Un límite de archivos grandes requiere suficiente RAM.',wraplength=625).grid(row=6,column=0,columnspan=3,sticky='w',pady=12)
         ttk.Button(f,text='Aceptar',command=w.destroy).grid(row=7,column=2)
     def begin(self):
         if self.busy:return
         try:
             if not self.files or not self.dest.get().strip() or not Path(self.dest.get()).is_dir():raise ValueError('Selecciona archivos y una carpeta de destino válida.')
-            s=Settings(width=int(self.width.get()),channels=int(self.channels.get()),jpeg_quality=int(self.quality.get()),ffmpeg=self.ffmpeg.get().strip(),faad=self.faad.get().strip(),jpeg_module=self.jpeg.get().strip())
-            if not 1<=s.width<=10000 or s.channels not in (3,4) or not 1<=s.jpeg_quality<=100:raise ValueError('Opciones inválidas.')
+            s=Settings(width=int(self.width.get()),channels=int(self.channels.get()),jpeg_quality=int(self.quality.get()),ffmpeg=self.ffmpeg.get().strip(),faad=self.faad.get().strip(),max_mib=int(self.max_mib.get()))
+            if not 1<=s.width<=10000 or s.channels not in (3,4) or not 0<=s.jpeg_quality<=100 or not 1<=s.max_mib<=1024:raise ValueError('Opciones inválidas.')
         except ValueError as e:messagebox.showerror('Revisa los datos',str(e));return
         self.stop.clear();self.busy=True;self.refresh();self.start.configure(state='disabled');self.cancel.configure(state='normal');self.open.configure(state='disabled')
         for b in self.controls:b.configure(state='disabled')
@@ -103,7 +103,7 @@ class App(tk.Tk):
                     i,total,name,r=payload;self.progress.configure(value=i)
                     self.status.set(f'{i}/{total}  ·  {name}')
                     if r:
-                        self.tree.item(str(i-1),values=(name,'Recuperación parcial' if r['estado']=='RECUPERACION_PARCIAL' else 'No recuperado',r.get('salida',r.get('motivo',''))))
+                        self.tree.item(str(i-1),values=(name,'Recuperación parcial' if r['estado']=='RECUPERACION_PARCIAL' else 'Clave requerida' if r['estado']=='CLAVE_REQUERIDA' else 'No recuperado',r.get('salida',r.get('motivo',''))))
                     else:self.tree.item(str(i),values=(name,'Analizando…',''))
                 else:
                     self.busy=False;self.start.configure(state='normal');self.cancel.configure(state='disabled')

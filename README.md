@@ -1,69 +1,41 @@
 # Decrypt_GESD_files — Olimpo Recovery
 
-**Experimental local partial recovery for STOP/Djvu (.GESD) affected media.**  
-**Recuperación parcial local de archivos multimedia afectados por STOP/Djvu (.GESD).**
+**Experimental local recovery of surviving media from STOP/Djvu GESD files. Not a cryptographic decryptor.** The original encrypted bytes are not modified, and files that cannot be reconstructed are honestly reported.
 
-> Not a decryptor, antivirus or universal repair utility. It reconstructs surviving unencrypted bytes; missing encrypted content cannot be restored by this method. Always keep the original files. / No es un descifrador ni antivirus: reconstruye datos sobrevivientes sin cifrar. No elimina ni modifica los originales.
+## Windows / Uso en Windows
 
-## Windows
+1. Download the newest experimental Windows x64 executable from [Releases](https://github.com/gtoskano/Decrypt_GESD_files/releases). Execute only trusted software on a clean, updated computer.
+2. Select files or a folder, select a separate destination, and click **INICIAR RECUPERACIÓN**. Results and JSON/CSV reports are in a new directory. Original inputs are never overwritten.
+3. PNG and JPEG are now integrated. For M4A/MP4, select a trusted FFmpeg executable or place it on PATH or next to Olimpo_Recovery.exe (also supported in a `bin` subdirectory). For the unindexed WhatsApp MP4 profile, choose a compatible FAAD2 DLL under Options if audio is desired. Compatible local DLLs named `libfaad-2.dll`, `libfaad.dll` or `faad.dll` beside the EXE or in its `bin` directory are detected. They are not bundled.
+4. The JPEG quality setting defaults to automatic. The PNG width/channels setting is a hint, followed by inference. The maximum input file size defaults to 256 MiB and is adjustable to 1,024 MiB; large files require sufficient RAM.
 
-1. Download and extract the source package into an ordinary folder. Use copies of the encrypted files, isolated from the infected system. Never execute programs from an affected USB.
-2. Install Python 3.10+ with Tcl/Tk (Python 3.12 recommended) from [python.org](https://www.python.org/downloads/). Double-click `Iniciar_Olimpo.cmd` to start the source edition. Alternatively, run `python app.py`.
-3. Select files (multiple selection is supported) or a directory. Select a separate output directory. Configure necessary dependencies under **Opciones y dependencias**.
-4. Click **INICIAR RECUPERACIÓN**, displayed above the scrollable file list. A unique subdirectory contains new files marked `_RECUPERACION_PARCIAL`, plus CSV/JSON reports. A failed/unsupported file is reported, not presented as recovered. Do not delete your encrypted copies, even if an output opens.
+## What can be recovered?
 
-## Supported profiles / Perfiles admitidos
+The engine reconstructs the surviving suffix beyond the observed 153,605-byte encrypted prefix and 334-byte footer for these GESD samples.
 
-| Extension | Scope and limitations | Dependencies |
+| Format | Strategy | Limitations |
 |---|---|---|
-| PNG.GESD | Apple-like PNG with surviving CRC-verified IDATs, unfiltered 8-bit RGB, assumed width 1242 (configurable); crop missing rows, mark ambiguous pixels transparent | Python stdlib |
-| JPG/JPEG.GESD | Baseline entropy-stream reconstruction without reference; inferred quantization tables, DC/color adjustment, dimensions and orientation may be wrong; JPEG/SEFT tail profiles | Optional external JPEG_Recovery module + Pillow |
-| M4A.GESD | Intact trailing MOOV, one audio chunk, AAC-LC mono 44.1 kHz, sample offsets and sizes retained; omit affected AAC packets | FFmpeg |
-| MP4.GESD | Specific older WhatsApp H.264 CAVLC 848×480, 30 fps assumed, recovered IDRs/P frames; optional AAC-LC 44.1 kHz stereo from interleaved payloads; audio sync and image appearance require visual checking | FFmpeg; optional FAAD2 for audio |
+| JPG/JPEG | Independent baseline JPEG entropy scan with standard Huffman tables, MCU synchronization, spatial correlation for inferred width and DC/quantization estimation | Standard Huffman, baseline interleaved color, common sampling; restart-marker streams, nonstandard Huffman tables and very small preserved suffixes may fail; color, orientation, geometry and initial rows may differ |
+| PNG | Verified CRC IDAT chain and DEFLATE restart search; infer RGB/RGBA 8-bit scanline geometry and apply all five PNG filters with conservative transparency mask | Only confidently inferred profiles; missing dictionary/previous-line dependencies remain transparent; some screenshots are not recoverable |
+| MP4 | If final MOOV index remains intact, preserve original sample offsets/codecs and seek to a surviving indexed keyframe. Otherwise, use the tested H.264 848x480 WhatsApp scan profile | FFmpeg required; audio in fallback profile requires FAAD2. Missing indexed keyframes, other unindexed codecs, unsupported H.264 layout and damaged data can fail |
+| M4A | Recover AAC frames using preserved MOOV tables (tested mono, 44.1 kHz, single chunk profile) | FFmpeg required; other layouts may fail |
+| Fully encrypted or short input | Report **CLAVE_REQUERIDA** if the entire original file fits in the observed encrypted prefix | No surviving payload to reconstruct by this method; requires legitimate decryption or backup |
 
-Other formats and variations are **unsupported**. The program only accepts the observed 334-byte STOP/Djvu footer marker and starts recovery after the observed 153605-byte damaged region; these numbers are profile assumptions, not a universal ransomware specification. Do not interpret a technically decodable output as proof of exact recovery. Original metadata, initial frames, timestamps, colors and orientation may be missing.
+The app only claims partial recovery when it writes and validates an output. The geometry, compression tables, colors, and times in reconstructed media are estimates, not proof of byte-perfect restoration. Some reconstructed images may be rotated or have a cropped top. A successfully parsed file may still have visual defects.
 
-## Componentes externos / Dependencies
+For files that need an actual key, the [Emsisoft STOP/Djvu decryptor](https://www.emsisoft.com/en/ransomware-decryption/stop-djvu/) may help only if a supported key exists. Use a copy. Olimpo does not collect or submit files or keys.
 
-The GUI does **not** download, install or update dependencies. Select executables or modules from trusted sources. Do not obtain arbitrary DLLs from third-party download sites.
+## Dependencies and source edition
 
-- **FFmpeg**: obtain a trusted Windows build via [ffmpeg.org/download.html](https://ffmpeg.org/download.html), then choose the local `ffmpeg.exe` from Options (or put it on PATH). The app remuxes and validates saved audio/video streams with FFmpeg. Without it, M4A/MP4 are reported as not recovered.
-- **FAAD2**: optional for MP4 audio. A trusted compatible native DLL exporting NeAACDecOpen, NeAACDecInit2, NeAACDecDecode, NeAACDecClose is required ([upstream](https://github.com/knik0/faad2)). Match the CPU architecture of Python; select the DLL explicitly. Without it, MP4 recovery is video-only. The binding was exercised against Linux libfaad.so.2; Windows DLL ABI must still be verified.
-- **JPEG_Recovery**: optional adapter to the compatible `jpegmedic.core.sampleless`, `jpegmedic.core.jpeg` and `jpegmedic.core.colorfix` interfaces from [DRCRecoveryData/JPEG_Recovery](https://github.com/DRCRecoveryData/JPEG_Recovery). This repository does not contain that code. No explicit redistribution license was verified; obtain permission or use only under applicable upstream terms. To enable the adapter, select the local trusted source directory containing `jpegmedic/core/sampleless.py`. The source edition also requires `python -m pip install Pillow`. Do not select a directory with unknown Python code. Quality 97 is an approximation; try other values (92 was preferable for three test images). JPEG recovery is experimental, not universal.
-
-No private media, source sample, hash of a private sample, or external binary is included. The application processes data on the local computer; no network calls or cloud AI are used.
-
-## Create a Windows EXE
-
-The source edition works with Python already installed. For a Python-independent Windows executable:
-
-```powershell
-.\build_windows.ps1
-```
-
-Run that command from a trusted Windows development environment with Python 3.12. It installs build dependencies, runs synthetic tests, and builds `dist\Olimpo_Recovery.exe` (one-file GUI) plus prints SHA-256. FFmpeg, optional FAAD2 and the optional JPEG module remain separate, so the EXE itself does not distribute those dependencies.
-
-Alternatively, in your GitHub repository go to **Actions → Windows build → Run workflow** (or push to main). The workflow produces the executable and checksum in its downloadable artifact. The [first Windows build](https://github.com/gtoskano/Decrypt_GESD_files/actions/runs/51441968223) completed successfully, including a GUI startup smoke test. The initial public pre-release is experimental and unsigned; the app’s recovery functionality with external components still requires Windows acceptance testing. The release workflow publishes the initial alpha only after a successful build, without replacing an existing release.
+Python 3.12 with Tkinter, Pillow and NumPy. Source edition: `python -m pip install Pillow==11.3.0 numpy==2.2.6`, then `python app.py`. Build with `build_windows.ps1`. The Windows EXE includes Python/Pillow/NumPy; no separate JPEG recovery module is needed. It does not redistribute FFmpeg or FAAD2.
+- FFmpeg: obtain a trusted local distribution via [FFmpeg downloads](https://ffmpeg.org/download.html).
+- FAAD2: [upstream project](https://github.com/FreewareAdvancedAudio/faad2), optional for recovering raw AAC packets in indexless video. No binary is redistributed because it has separate license obligations. Windows ABI still requires validation.
+- Pillow and NumPy retain their licenses. The original Olimpo code remains MIT-licensed.
 
 ## Validation / Validación
 
-Run synthetic tests:
+See [VALIDATION.md](VALIDATION.md) for exact test scope, limitations and outstanding tests. Run synthetic/unit tests with `python -m unittest discover -s tests -v`. Public releases use Windows GitHub Actions build and GUI smoke tests. Private samples and hashes are not published.
 
-```shell
-python -m unittest discover -s tests -v
-```
+## Security
 
-The implementation was tested locally with real previously affected media. Those private media samples are not shipped. See VALIDATION.md for test counts and explicit gaps. Public testing should use generated non-private media and simulated damaged headers, without actual malware.
-
-## Security and privacy
-
-- Treat infected media as untrusted. Scan/isolate it on a patched system; native media parsers can have vulnerabilities.
-- Operate on copies, select an independent output folder, and keep originals. Inputs are opened read-only and checked with SHA-256 before recording success.
-- No overwrite of prior output is intended; each run has its own directory and each recovered media file is opened exclusively.
-- Reports contain filenames and hashes; share reports only after removing private information.
-- Do not submit confidential samples or ransomware executables to GitHub issues. Report a profile, anonymized error, and optionally a synthetic fixture.
-- No keys are derived, no ransom is paid, and no malware is executed.
-
-## License
-
-The proposed license of the original Olimpo Recovery code is MIT (see LICENSE). Maintainer approval is required before a public release. The third-party projects above retain their own terms. No externally authored JPEG recovery code, FAAD2 or FFmpeg binary is redistributed here.
+Process copies of files on a patched, clean system. Do not run executables from an infected drive. The program is offline, does not contact a ransomware server, does not guess keys, and never deletes originals. Output validation is not a guarantee that all data are authentic or complete. External decoders must come from trusted sources. Keep untouched originals even when partial reconstruction succeeds.
