@@ -1,0 +1,30 @@
+name: Windows build
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Build and test
+        shell: pwsh
+        run: .\build_windows.ps1
+      - name: SHA256
+        shell: pwsh
+        run: |
+          $hash = (Get-FileHash dist\Olimpo_Recovery.exe -Algorithm SHA256).Hash.ToLower()
+          "$hash  Olimpo_Recovery.exe" | Set-Content dist\SHA256SUMS.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Olimpo-Recovery-Windows-x64
+          path: |
+            dist/Olimpo_Recovery.exe
+            dist/SHA256SUMS.txt

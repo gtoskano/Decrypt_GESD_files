@@ -1,0 +1,11 @@
+__pycache__/
+*.py[cod]
+*.spec
+dist/
+build/
+launcher/payload/
+*.gesd
+*.exe
+*.dll
+Olimpo_Recovery_*/
+results/
