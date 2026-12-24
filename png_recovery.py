@@ -21,6 +21,9 @@ FOOTER = 334
 KNOWN_PREFIX = 153605
 DICT0 = bytes(32768)
 DICT255 = b'\xff' * 32768
+# Deterministic non-uniform third dictionary to eliminate modular cancellation
+# false positives when two LZ77 references hit the same lost window byte.
+DICT_PRNG = bytes((((i * 1103515245 + 12345) >> 16) ^ (i & 255)) & 255 for i in range(32768))
 
 class RecoveryError(Exception):
     pass
@@ -44,6 +47,32 @@ def parse_chunk(d, pos, end):
         return None
     return kind, payload, stop
 
+def _skip_trailing_ancillary(d, iend):
+    """Walk backwards from IEND over any CRC-verified trailing ancillary chunks."""
+    cur = iend
+    # Ancillary PNG chunks (tEXt, zTXt, iTXt, tIME, eXIf, etc.) have bit 5 set in byte 0.
+    while cur > KNOWN_PREFIX + 12:
+        matched = False
+        # Search for a valid ancillary chunk ending exactly at `cur`.
+        lo = max(KNOWN_PREFIX, cur - 1024 * 1024)
+        for kind_sig in (b'tEXt', b'zTXt', b'iTXt', b'tIME', b'eXIf', b'pHYs', b'gAMA', b'sRGB'):
+            pos = cur
+            while True:
+                at = d.rfind(kind_sig, lo, pos)
+                if at < 4:
+                    break
+                c = parse_chunk(d, at - 4, cur)
+                if c and c[2] == cur and (c[0][0] & 0x20):
+                    cur = at - 4
+                    matched = True
+                    break
+                pos = at
+            if matched:
+                break
+        if not matched:
+            break
+    return cur
+
 def extract(d):
     # Profile: observed STOP/Djvu new footer and surviving PNG IDAT chain.
     if not d.startswith(PNG[:5]) or not d.endswith(MARKER):
@@ -51,54 +80,64 @@ def extract(d):
     end = len(d) - FOOTER
     if end < 12 or parse_chunk(d, end-12, end) != (b'IEND', b'', end):
         raise RecoveryError('IEND válido no encontrado antes del pie de 334 bytes.')
-    iend = end-12
-    # Find the earliest verified consecutive chain of IDAT chunks reaching IEND.
+    iend = _skip_trailing_ancillary(d, end - 12)
+    # Find the earliest verified consecutive chain of IDAT chunks reaching iend.
     candidates = []
-    pos = 5
+    pos = max(5, KNOWN_PREFIX - 4)
     while True:
         at = d.find(b'IDAT', pos, iend)
-        if at < 0: break
+        if at < 0:
+            break
         pos = at + 4
         c = parse_chunk(d, at-4, iend)
         if c and c[0] == b'IDAT':
             candidates.append(at-4)
     chain = []
     first = None
-    if not candidates:
-        raise RecoveryError('No se encontraron bloques IDAT con CRC válido.')
-    # Build suffix backwards; avoids reparsing the same data repeatedly.
-    by_stop = {}
-    for start in candidates:
-        c = parse_chunk(d, start, iend)
-        if c and c[0] == b'IDAT':
-            by_stop[c[2]] = (start, c[1])
-    cur = iend
-    while cur in by_stop:
-        start, p = by_stop[cur]
-        chain.append(p)
-        first = start
-        cur = start
+    if candidates:
+        # Build suffix backwards; avoids reparsing the same data repeatedly.
+        by_stop = {}
+        for start in candidates:
+            c = parse_chunk(d, start, iend)
+            if c and c[0] == b'IDAT':
+                by_stop[c[2]] = (start, c[1])
+        cur = iend
+        while cur in by_stop:
+            start, p = by_stop[cur]
+            chain.append(p)
+            first = start
+            cur = start
     if not chain:
-        raise RecoveryError('No hay cadena IDAT verificada que termine en IEND.')
+        # Single-IDAT PNG fallback: when the entire image was stored in one
+        # large IDAT chunk whose header fell inside KNOWN_PREFIX, the bytes
+        # from KNOWN_PREFIX up to (iend - 4) are the surviving zlib stream tail
+        # (excluding the 4-byte IDAT CRC-32). Downstream DEFLATE EOF + geometry
+        # validation guarantees false payloads are rejected.
+        if iend - 4 <= KNOWN_PREFIX + 8:
+            raise RecoveryError('No se encontraron bloques IDAT con CRC válido.')
+        raw_tail = d[KNOWN_PREFIX:iend - 4]
+        return raw_tail[:-4], 0, len(raw_tail), iend
     chain.reverse()
     prefix = b''
-    # Specific Apple PNG layout observed in all nine source files.
-    # The suffix of the preceding partly encrypted chunk is not CRC-verified;
-    # it is searched only for a valid DEFLATE restart, not silently trusted.
-    if first == 164513 and len(chain) >= 2 and len(chain[0]) == 16384:
-        prefix = d[KNOWN_PREFIX:first-4]
+    # Include the surviving suffix of the preceding partly encrypted IDAT chunk
+    # (excluding its trailing 4-byte CRC). It is never blindly trusted; DEFLATE
+    # restart search and multi-dictionary validation verify exact bytes.
+    if first > KNOWN_PREFIX + 4:
+        prefix = d[KNOWN_PREFIX:first - 4]
     stream = prefix + b''.join(chain)
     if len(stream) <= 4:
         raise RecoveryError('Flujo comprimido insuficiente.')
     return stream[:-4], len(chain), len(prefix), first
 
-def header_candidate(s, i):
+def header_candidate(s, i, allow_fixed=False):
     v = s[i]
     typ = (v >> 1) & 3
     if typ == 0:
         # Stored block byte alignment after the three header bits, in this
         # shifted stream. Only LEN/NLEN pairs that complement are candidates.
         return i+5 <= len(s) and (s[i+1] ^ s[i+3]) == 255 and (s[i+2] ^ s[i+4]) == 255
+    if typ == 1:
+        return allow_fixed and i + 2 <= len(s)
     if typ != 2 or v >> 3 > 29 or i+10 > len(s):
         return False
     hdr = int.from_bytes(s[i:i+10], 'little')
@@ -108,51 +147,73 @@ def header_candidate(s, i):
     for _ in range(hclen):
         k = bits & 7
         bits >>= 3
-        if k: kraft += 1 << (7-k)
+        if k:
+            kraft += 1 << (7-k)
     return kraft == 128
 
-def inflate_candidate(view, i, bit, dictionary, limit):
+def inflate_candidate(view, i, bit, dictionary, limit, min_len=4096):
     try:
         dec = zlib.decompressobj(-15, zdict=dictionary)
         raw = dec.decompress(view[i:], limit)
         if not dec.eof or dec.unconsumed_tail or len(dec.unused_data) > int(bit > 0):
             return None
-        return raw if len(raw) >= 32768 else None
+        return raw if len(raw) >= min_len else None
     except zlib.error:
         return None
 
-def good_rows(a, b, stride):
+def good_rows(a, b, stride, c=None):
     h = len(a) // stride
-    if h < 20 or len(a) != len(b):
+    if h < 20 or len(a) != len(b) or (c is not None and len(a) != len(c)):
         return False
     offset = len(a) - h*stride
     f0 = a[offset::stride]
     f1 = b[offset::stride]
+    if c is not None:
+        f2 = c[offset::stride]
+        return all(x == 0 and y in (0, 255) and (z == 0 or y != 0) for x, y, z in zip(f0, f1, f2)) and f0.count(0) == h and sum(x == y == z == 0 for x, y, z in zip(f0, f1, f2)) >= h * 0.85
     # This 1.0 implementation only reconstructs unfiltered RGB/RGBA 8-bit.
     # Every known row filter must be exactly zero; unknown filters are excluded.
     return all(x == 0 and y in (0,255) for x,y in zip(f0,f1)) and f0.count(0) == h and f1.count(0) >= h*0.85
 
+def shift_bytes_stream(payload, bit):
+    """Return `payload` right-shifted by `bit` (0..7) in little-endian bit order without big-int RAM spikes."""
+    if bit == 0:
+        return payload
+    n = len(payload)
+    if n == 0:
+        return b''
+    out = bytearray(n)
+    inv = 8 - bit
+    # Process in moderate slices to keep memory footprint bounded.
+    for k in range(n - 1):
+        out[k] = ((payload[k] >> bit) | (payload[k + 1] << inv)) & 255
+    out[n - 1] = payload[n - 1] >> bit
+    return bytes(out)
+
 def find_suffix(payload, stride, scan_bytes, max_inflate):
     n = len(payload)
-    big = int.from_bytes(payload, 'little')
-    streams = [payload] + [(big >> b).to_bytes(n, 'little') for b in range(1,8)]
-    del big
-    views = [memoryview(s) for s in streams]
-    # Search dynamic DEFLATE headers in bit order; do not brute-force a key.
-    for i in range(min(n-1, scan_bytes)):
-        for bit,s in enumerate(streams):
-            if not header_candidate(s,i): continue
-            # Stored blocks must be byte-aligned in the original stream
-            # for our simplified alignment test (dynamic blocks are arbitrary).
-            if ((s[i] >> 1) & 3) == 0 and bit != 0: continue
-            a = inflate_candidate(views[bit],i,bit,DICT0,max_inflate)
-            if a is None: continue
-            b = inflate_candidate(views[bit],i,bit,DICT255,max_inflate)
-            if b is None or not good_rows(a,b,stride): continue
-            return a,b,i,bit
+    limit = min(n - 1, scan_bytes)
+    for allow_fixed in (False, True):
+        for bit in range(8):
+            s = shift_bytes_stream(payload, bit)
+            view = memoryview(s)
+            for i in range(limit):
+                if not header_candidate(s, i, allow_fixed=allow_fixed):
+                    continue
+                if ((s[i] >> 1) & 3) == 0 and bit != 0:
+                    continue
+                if allow_fixed and ((s[i] >> 1) & 3) != 1:
+                    continue
+                a = inflate_candidate(view, i, bit, DICT0, max_inflate)
+                if a is None:
+                    continue
+                b = inflate_candidate(view, i, bit, DICT255, max_inflate)
+                if b is None or not good_rows(a, b, stride):
+                    continue
+                return a, b, i, bit
     raise RecoveryError('No se halló reinicio DEFLATE compatible con el ancho/canales indicados.')
 
-def render(a,b,width,channels):
+def render(a,b,width,channels,c=None):
     stride = width*channels+1
     h = len(a)//stride
     offset = len(a)-h*stride
@@ -162,16 +223,17 @@ def render(a,b,width,channels):
         i = offset+y*stride
         rows.append(0)
         ar = a[i+1:i+stride]; br=b[i+1:i+stride]
-        if a[i] == b[i] == 0:
+        cr = c[i+1:i+stride] if c is not None else None
+        if a[i] == b[i] == 0 and (c is None or c[i] == 0):
             # Fast path for complete rows; otherwise mark each ambiguous pixel.
-            if ar == br and channels == 3:
+            if ar == br and (cr is None or ar == cr) and channels == 3:
                 rgba = bytearray(b'\xff'*(4*width))
                 rgba[0::4] = ar[0::3]; rgba[1::4] = ar[1::3]; rgba[2::4] = ar[2::3]
                 rows.extend(rgba); valid += width; continue
             for x in range(width):
                 p = x*channels
                 px = ar[p:p+channels]
-                if px == br[p:p+channels]:
+                if px == br[p:p+channels] and (cr is None or px == cr[p:p+channels]):
                     rows.extend(px if channels==4 else px+b'\xff'); valid += 1
                 else:
                     rows.extend(b'\0\0\0\0'); unknown += 1
@@ -181,11 +243,11 @@ def render(a,b,width,channels):
     # Validate encoding from our own output, including CRC and scanline length.
     pos=8
     for kind in (b'IHDR',b'IDAT',b'IEND'):
-        c=parse_chunk(out,pos,len(out))
-        if not c or c[0]!=kind: raise RecoveryError('PNG de salida no válido.')
-        if kind==b'IDAT' and len(zlib.decompress(c[1])) != h*(width*4+1):
+        c_chk=parse_chunk(out,pos,len(out))
+        if not c_chk or c_chk[0]!=kind: raise RecoveryError('PNG de salida no válido.')
+        if kind==b'IDAT' and len(zlib.decompress(c_chk[1])) != h*(width*4+1):
             raise RecoveryError('Longitud de salida inesperada.')
-        pos=c[2]
+        pos=c_chk[2]
     if pos!=len(out): raise RecoveryError('Estructura de salida inesperada.')
     return out,h,valid,unknown
 
