@@ -2,9 +2,13 @@
 
 **Experimental local recovery of surviving media from STOP/Djvu GESD files. Not a cryptographic decryptor.** The original encrypted bytes are not modified, and files that cannot be reconstructed are honestly reported.
 
+## Security hold / Pausa de distribución
+
+The 0.5.1-dev Windows artifact was blocked by Chrome Safe Browsing. Its SHA-256 and embedded application bytecode matched the recorded build and public source, but that does not prove safety. A dependency audit found known vulnerabilities in Pillow 11.3.0. **Do not override warnings, disable protection or use the blocked executable.** This branch is a source-only security candidate, not a new release; see [SECURITY.md](SECURITY.md).
+
 ## Windows / Uso en Windows
 
-1. Download the newest experimental Windows x64 executable from [Releases](https://github.com/gtoskano/Decrypt_GESD_files/releases). Execute only trusted software on a clean, updated computer.
+1. For maintainers: review the source and security findings first. No Windows binary is recommended from this branch until the security gate is resolved. The following describes the intended application workflow.
 2. Select files or a folder, select a separate destination, and click **INICIAR RECUPERACIÓN**. Results and JSON/CSV reports are in a new directory. Original inputs are never overwritten.
 3. PNG and JPEG are now integrated. For M4A/MP4, select a trusted FFmpeg executable or place it on PATH or next to Olimpo_Recovery.exe (also supported in a `bin` subdirectory). For some unindexed MP4 audio profiles FAAD2 may help, but grouped AAC can now be decoded by FFmpeg alone to FLAC when video fails. Compatible local DLLs named `libfaad-2.dll`, `libfaad.dll` or `faad.dll` beside the EXE or in its `bin` directory are detected. They are not bundled.
 4. Optional: choose a folder containing healthy JPEG and/or H.264 MP4/MOV reference media in Options. Prefer files from the same encoder/device and settings as the damaged originals. Only codec configuration is reused, never reference image pixels, video frames or personal metadata. The program tries normal reconstruction first, then compatible references.
@@ -28,7 +32,7 @@ For files that need an actual key, the [Emsisoft STOP/Djvu decryptor](https://ww
 
 ## Dependencies and source edition
 
-Python 3.12 with Tkinter, Pillow and NumPy. Source edition: `python -m pip install Pillow==11.3.0 numpy==2.2.6`, then `python app.py`. Build with `build_windows.ps1`. The Windows EXE includes Python/Pillow/NumPy; no separate JPEG recovery module is needed. It does not redistribute FFmpeg or FAAD2.
+Python 3.12 with Tkinter, Pillow and NumPy. Source edition: candidate runtime dependencies are pinned in `requirements-runtime.txt`; build dependencies are in `requirements-build-windows.txt`. The security candidate is for isolated testing only. Do not distribute a binary until the security findings are resolved. The Windows EXE includes Python/Pillow/NumPy; no separate JPEG recovery module is needed. It does not redistribute FFmpeg or FAAD2.
 - FFmpeg: obtain a trusted local distribution via [FFmpeg downloads](https://ffmpeg.org/download.html).
 - FAAD2: [upstream project](https://github.com/knik0/faad2), optional for recovering raw AAC packets in indexless video. No binary is redistributed because it has separate license obligations. Windows ABI still requires validation.
 - Pillow and NumPy retain their licenses. The original Olimpo code remains MIT-licensed.
