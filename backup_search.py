@@ -113,11 +113,11 @@ class BackupIndex:
                     review.append(entry.label);continue
                 ext=PurePosixPath(entry.name).suffix.lower()
                 if ext in ('.jpg','.jpeg','.png'):
-                    with Image.open(BytesIO(b)) as im:
+                    with Image.open(BytesIO(b), formats=["JPEG", "PNG"]) as im:
                         if im.format not in ('JPEG','PNG'):
                             continue
                         im.verify()
-                    with Image.open(BytesIO(b)) as im:im.load()
+                    with Image.open(BytesIO(b), formats=["JPEG", "PNG"]) as im:im.load()
                 elif not ffmpeg:
                     review.append(entry.label);continue
                 else:
