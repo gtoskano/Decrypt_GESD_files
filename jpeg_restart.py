@@ -252,7 +252,7 @@ def reconstruct(src, quality=0, profile=None):
                 raise RecoveryError('Diferencia DC excede perfil baseline.')
             out = _insert_dri(base_hdr, 1) + stream + b'\xff\xd9'
 
-    with Image.open(io.BytesIO(out)) as im:
+    with Image.open(io.BytesIO(out), formats=["JPEG"]) as im:
         im.load()
         if im.size != (width, h):
             raise RecoveryError('JPEG con reinicios de salida no valida.')
@@ -267,3 +267,4 @@ def reconstruct(src, quality=0, profile=None):
         perfil='Reinicios JPEG con referencia' if profile else 'Reinicios JPEG estándar',
         nota='Intervalos JPEG con reinicio recuperados; DC absoluto preservado, geometría y cuantización estimadas.',
     )
+
