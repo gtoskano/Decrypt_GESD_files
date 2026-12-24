@@ -171,7 +171,7 @@ def decode_aac_buffer_faad(buf_bytes, library, freq_idx=4, channels=2):
             inf = Info()
             chunk = buf_bytes[pos:] + bytes(1024)
             lib.NeAACDecDecode(h, C.byref(inf), chunk, len(chunk))
-            if inf.error or not 0 < inf.consumed <= n - pos or inf.channels != channels or inf.samples == 0:
+            if inf.error or not 0 < inf.consumed <= n - pos or inf.channels != channels or (inf.samples == 0 and pos != 0):
                 break
             frames.append(adts(buf_bytes[pos:pos + inf.consumed], freq_idx, channels))
             pos += inf.consumed
@@ -181,42 +181,17 @@ def decode_aac_buffer_faad(buf_bytes, library, freq_idx=4, channels=2):
 
 
 def recover_aac_gaps(data, r, library, freq_idx=4, channels=2):
-    lib = C.CDLL(str(library))
-    lib.NeAACDecOpen.restype = C.c_void_p
-    lib.NeAACDecInit2.argtypes = [C.c_void_p, C.c_void_p, C.c_ulong, C.POINTER(C.c_ulong), C.POINTER(C.c_ubyte)]
-    lib.NeAACDecInit2.restype = C.c_byte
-    lib.NeAACDecDecode.argtypes = [C.c_void_p, C.POINTER(Info), C.c_void_p, C.c_ulong]
-    lib.NeAACDecDecode.restype = C.c_void_p
-    lib.NeAACDecClose.argtypes = [C.c_void_p]
-    h = lib.NeAACDecOpen()
-    if not h:
-        raise RecoveryError('FAAD2 no se pudo inicializar.')
-    asc = make_asc(freq_idx, channels)
     result = []
     bad = 0
-    try:
-        sr = C.c_ulong()
-        cc = C.c_ubyte()
-        if lib.NeAACDecInit2(h, asc, len(asc), C.byref(sr), C.byref(cc)) != 0:
-            raise RecoveryError('Configuración AAC no admitida.')
-        for (_, e, _, _), (ii, _, _, _) in zip(r, r[1:]):
-            if ii - e <= 16:
-                continue
-            g = data[e:ii]
-            pos = 0
-            while pos < len(g):
-                inf = Info()
-                buf = g[pos:] + bytes(1024)
-                lib.NeAACDecDecode(h, C.byref(inf), buf, len(buf))
-                if inf.error or not 0 < inf.consumed <= len(g) - pos or inf.channels != channels or inf.samples == 0:
-                    break
-                result.append(adts(g[pos:pos + inf.consumed], freq_idx, channels))
-                pos += inf.consumed
-            if pos != len(g):
-                bad += 1
-        return b''.join(result), len(result), bad
-    finally:
-        lib.NeAACDecClose(h)
+    for (_, e, _, _), (ii, _, _, _) in zip(r, r[1:]):
+        if ii-e <= 16:
+            continue
+        frames, complete = decode_aac_buffer_faad(data[e:ii], library, freq_idx, channels)
+        if complete:
+            result.extend(frames)
+        else:
+            bad += 1
+    return b''.join(result), len(result), bad
 
 
 def ffmpeg_run(exe, args):
@@ -651,3 +626,4 @@ def indexed_mp4(data, out, ffmpeg):
                 except RecoveryError:
                     continue
         raise RecoveryError('MP4 indexado: no se pudo validar remultiplexación posterior al prefijo.')
+

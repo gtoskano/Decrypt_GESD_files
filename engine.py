@@ -1,5 +1,7 @@
 """Local, read-only GESD recovery. No uploads, no deletion, no key guessing."""
 from dataclasses import dataclass
+from tempfile import TemporaryDirectory
+from ctypes.util import find_library
 from datetime import datetime, timezone
 from pathlib import Path
 from uuid import uuid4
@@ -16,16 +18,20 @@ from avc_reference import (
     reconstruct as reference_mp4,
     recover_aac_standalone,
     recover_with_untrunc,
+    candidate_access_units,
+    _collect_references,
 )
+from aac_multiframe import reconstruct as grouped_audio, grouped_gaps
+from backup_search import BackupIndex
 from gesd_inspect import format_matches_extension, inspect_file, sha256_file
 from jpeg_profiles import load_profiles
 from jpeg_recovery import reconstruct as native_jpeg
 from jpeg_restart import reconstruct as restart_jpeg
 from png_general import reconstruct as native_png
-from video_recovery import indexed_mp4, recover_m4a, recover_mp4
+from video_recovery import indexed_mp4, recover_m4a, recover_mp4, extract_audio_config_from_moov
 
 EXTENSIONS = ('.png.gesd', '.jpg.gesd', '.jpeg.gesd', '.m4a.gesd', '.mp4.gesd')
-VERSION = '0.5.0-dev'
+VERSION = '0.5.1-dev'
 
 
 @dataclass
@@ -38,6 +44,7 @@ class Settings:
     max_mib: int = 256
     reference_dir: str = ''
     untrunc: str = ''
+    backup_dir: str = ''
 
 
 def nearby(names):
@@ -79,6 +86,8 @@ def digest(d):
 def _classify_diagnostic(msg, key_type=''):
     if 'JPEG_PROGRESIVO_SOF2' in msg:
         return 'JPEG_PROGRESIVO_SOF2'
+    if 'PNG_DEPENDENCIA_LZ77' in msg:
+        return 'PNG_DEPENDENCIA_LZ77'
     if 'PNG_DEPENDENCIA_VERTICAL' in msg:
         return 'PNG_DEPENDENCIA_VERTICAL'
     if 'FIRMA_NO_COINCIDE' in msg:
@@ -91,9 +100,9 @@ def _classify_diagnostic(msg, key_type=''):
         return 'JPEG_SIN_SINCRONIZACION'
     if 'SPS/PPS perdidos' in msg:
         return 'MP4_SIN_SPS_PPS'
-    if key_type == 'offline_t1':
+    if not msg and key_type == 'offline_t1':
         return 'CLAVE_REQUERIDA_OFFLINE_T1'
-    if key_type == 'online':
+    if not msg and key_type == 'online':
         return 'CLAVE_REQUERIDA_ONLINE'
     return ''
 
@@ -126,7 +135,7 @@ def recover_jpeg(d, out, settings):
     return meta
 
 
-def recover_file(p, out, settings):
+def _recover_staged(p, out, settings, backups=None):
     p = Path(p)
     out = Path(out)
     result = {'archivo': p.name, 'estado': 'NO_RECUPERADO'}
@@ -150,6 +159,26 @@ def recover_file(p, out, settings):
             raise png.RecoveryError('Marcador GESD no encontrado; variante fuera del perfil.')
         if info.double_footer:
             raise png.RecoveryError('DOBLE_PIE_GESD: el archivo contiene un doble pie STOP/Djvu (posible doble cifrado).')
+        if backups is not None:
+            d_backup = p.read_bytes()
+            ff = settings.ffmpeg or nearby(('ffmpeg.exe','ffmpeg')) or shutil.which('ffmpeg')
+            match, review = backups.match(d_backup, p.name[:-5], settings.max_mib*1024*1024, ff)
+            del d_backup
+            if review:
+                result['respaldos_por_revisar'] = review
+            if match:
+                entry, recovered = match
+                ext = Path(entry.name).suffix.lower()
+                actual_out = out.with_name(out.stem.replace('_RECUPERACION_PARCIAL','') + '_RESPALDO_COINCIDENTE' + ext)
+                with actual_out.open('xb') as f:
+                    f.write(recovered)
+                if sha256_file(p) != h:
+                    raise png.RecoveryError('La entrada cambió durante el análisis.')
+                result.update(estado='RESPALDO_COINCIDENTE', salida=actual_out.name,
+                              sha256_salida=sha256_file(actual_out), respaldo_origen=entry.label,
+                              nota='Copia sana de respaldo con longitud, prefijo y sufijo intacto idénticos; '
+                                   'el tramo cifrado no pudo autenticarse. No es descifrado.')
+                return result
         if info.fully_encrypted:
             result['estado'] = 'CLAVE_REQUERIDA'
             result['diagnostico'] = _classify_diagnostic('', info.key_type)
@@ -189,7 +218,7 @@ def recover_file(p, out, settings):
             ffmpeg = settings.ffmpeg or nearby(('ffmpeg.exe', 'ffmpeg')) or shutil.which('ffmpeg')
             if not ffmpeg:
                 raise png.RecoveryError('Falta FFmpeg; seleccione el ejecutable en Opciones.')
-            faad = settings.faad or nearby(('libfaad-2.dll', 'libfaad.dll', 'faad.dll', 'libfaad.so.2'))
+            faad = settings.faad or nearby(('libfaad-2.dll', 'libfaad.dll', 'faad.dll', 'libfaad.so.2')) or (find_library('faad') if os.name != 'nt' else None)
             untrunc = settings.untrunc or nearby(('untrunc.exe', 'untrunc')) or shutil.which('untrunc')
             if ext == 'm4a':
                 meta = recover_m4a(d, actual_out, ffmpeg)
@@ -216,15 +245,38 @@ def recover_file(p, out, settings):
                                 audio_out = out.with_name(out.stem.replace('_RECUPERACION_PARCIAL', '_SOLO_AUDIO_PARCIAL') + '.m4a')
                                 if audio_out.exists():
                                     audio_out = out.with_name(out.stem + '_' + uuid4().hex[:8] + '_SOLO_AUDIO_PARCIAL.m4a')
-                                try:
-                                    meta = recover_aac_standalone(d, audio_out, ffmpeg, settings.reference_dir, faad=faad)
-                                    actual_out = audio_out
-                                    status = 'RECUPERACION_PARCIAL_SOLO_AUDIO'
-                                except png.RecoveryError as aac_err:
+                                flac_out = audio_out.with_suffix('.flac')
+                                payload = d[png.KNOWN_PREFIX:-png.FOOTER]
+                                configs = []
+                                for ref in _collect_references(settings.reference_dir):
+                                    try:
+                                        cfg=extract_audio_config_from_moov(ref.read_bytes())
+                                        if cfg and cfg not in configs:configs.append(cfg)
+                                    except (OSError, png.RecoveryError):
+                                        continue
+                                aus = candidate_access_units(payload)
+                                groups = grouped_gaps(payload, aus)
+                                # Preserve the original single-packet M4A path
+                                # for ordinary interleaving. Group-heavy clips
+                                # need the FFmpeg multiframe PCM/FLAC path first.
+                                group_heavy = len(groups)>=4 and sum(len(g.data)>2048 for g in groups)>=len(groups)/2
+                                plans = ('grouped','single') if group_heavy else ('single','grouped')
+                                errors=[]
+                                for plan in plans:
+                                    try:
+                                        if plan=='grouped':
+                                            meta = grouped_audio(payload, aus, flac_out, ffmpeg, configs)
+                                            actual_out = flac_out
+                                        else:
+                                            meta = recover_aac_standalone(d, audio_out, ffmpeg, settings.reference_dir, faad=faad)
+                                            actual_out = audio_out
+                                        status = 'RECUPERACION_PARCIAL_SOLO_AUDIO'
+                                        break
+                                    except png.RecoveryError as err:
+                                        errors.append(f'{plan}: {err}')
+                                else:
                                     extra = f' untrunc: {untrunc_err}' if untrunc_err else ''
-                                    raise png.RecoveryError(
-                                        f'{initial} Referencias AVC: {ref_err}{extra} Audio AAC independiente: {aac_err}'
-                                    ) from initial
+                                    raise png.RecoveryError(f'{initial} Referencias AVC: {ref_err}{extra} Audio AAC: {"; ".join(errors)}') from initial
         # Release input buffer before re-hashing source file via streaming.
         del d
         if sha256_file(p) != h:
@@ -252,6 +304,57 @@ def recover_file(p, out, settings):
     return result
 
 
+SUCCESS_STATES = ('RECUPERACION_PARCIAL','RECUPERACION_PARCIAL_SOLO_AUDIO','RESPALDO_COINCIDENTE')
+
+def recover_file(p, out, settings, backups=None):
+    p, out = Path(p), Path(out)
+    result = {'archivo':p.name,'estado':'NO_RECUPERADO'}
+    if not out.parent.is_dir():
+        return dict(result,motivo='Carpeta de destino inexistente.')
+    if out.exists() or out.is_symlink():
+        return dict(result,motivo='Destino ya existe; no se modifica.')
+    try:
+        with TemporaryDirectory(prefix='.olimpo_stage_', dir=out.parent) as stage:
+            r = _recover_staged(p, Path(stage)/out.name, settings, backups)
+            r['origen'] = str(p.resolve())
+            if r['estado'] not in SUCCESS_STATES:
+                return r
+            name = r.get('salida','')
+            if Path(name).name != name:
+                raise png.RecoveryError('Nombre de salida inválido.')
+            staged = Path(stage)/name
+            published = out.parent/name
+            if not staged.is_file() or staged.is_symlink():
+                raise png.RecoveryError('No se produjo salida validada.')
+            # Same-volume hard-link publishes the complete validated file
+            # atomically and fails if the destination already exists.
+            try:
+                os.link(staged, published)
+            except FileExistsError:
+                raise
+            except OSError:
+                # FAT/exFAT and some network mounts lack hard-links. Use
+                # exclusive creation, never overwrite. Remove only our newly
+                # created output on failed copy, checking identity first.
+                identity = None
+                try:
+                    with staged.open('rb') as src, published.open('xb') as dst:
+                        identity = os.fstat(dst.fileno())
+                        shutil.copyfileobj(src,dst,1024*1024)
+                    if sha256_file(published) != r['sha256_salida']:
+                        raise png.RecoveryError('La salida no coincide con la copia validada.')
+                except BaseException:
+                    if identity is not None:
+                        try:
+                            if not published.is_symlink() and os.path.samestat(identity,published.stat()):
+                                published.unlink()
+                        except OSError:
+                            pass
+                    raise
+            return r
+    except Exception as exc:
+        return dict(result, motivo=f'{type(exc).__name__}: {exc}')
+
 def _validate_settings(settings):
     if (
         not 1 <= settings.width <= 10000
@@ -260,6 +363,8 @@ def _validate_settings(settings):
         or not 1 <= settings.max_mib <= 1024
     ):
         raise ValueError('Opciones fuera de rango.')
+    if settings.backup_dir and not Path(settings.backup_dir).is_dir():
+        raise ValueError('Carpeta de respaldo inexistente.')
     if settings.reference_dir and not Path(settings.reference_dir).is_dir():
         raise ValueError('Carpeta de referencia inexistente.')
 
@@ -276,22 +381,30 @@ def _load_existing_results(run_dir):
         return []
 
 
-def run(files, dest, settings, progress=lambda *a: None, cancel=lambda: False, resume_dir=None):
+def run(files, dest, settings, progress=lambda *a: None, cancel=lambda: False, resume_dir=None, source_roots=()):
     _validate_settings(settings)
     load_profiles.cache_clear()
+    backups = BackupIndex(settings.backup_dir) if settings.backup_dir else None
     files = list(dict.fromkeys(Path(p).resolve() for p in files if suitable(Path(p))))
     if not files:
         raise ValueError('No hay archivos reconocidos.')
+    target = Path(resume_dir if resume_dir is not None else dest).resolve()
+    for root in source_roots:
+        if target.is_relative_to(Path(root).resolve()):
+            raise ValueError('Seleccione destino fuera de las carpetas de entrada.')
     if resume_dir is not None:
         run_dir = Path(resume_dir).resolve()
-        if not run_dir.is_dir():
+        if not run_dir.is_dir() or not run_dir.name.startswith('Olimpo_Recovery_') or not (run_dir/'resultados.json').is_file():
             raise ValueError('Carpeta de lote a reanudar inexistente.')
         results = _load_existing_results(run_dir)
-        done_keys = {
-            (r.get('archivo'), r.get('sha256_entrada'))
-            for r in results
-            if r.get('archivo') and r.get('sha256_entrada')
-        }
+        done_keys = {}
+        for r in results:
+            name=r.get('salida','')
+            candidate=run_dir/name
+            if (r.get('estado') in SUCCESS_STATES and name and Path(name).name==name
+                and candidate.is_file() and not candidate.is_symlink()
+                and r.get('sha256_salida')==sha256_file(candidate)):
+                done_keys[(r.get('origen'),r.get('archivo'), r.get('sha256_entrada'))]=r
     else:
         dest = Path(dest).resolve()
         if not dest.is_dir():
@@ -299,28 +412,28 @@ def run(files, dest, settings, progress=lambda *a: None, cancel=lambda: False, r
         run_dir = dest / ('Olimpo_Recovery_' + datetime.now(timezone.utc).strftime('%Y%m%d_%H%M%S') + '_' + uuid4().hex[:8])
         run_dir.mkdir(exist_ok=False)
         results = []
-        done_keys = set()
+        done_keys = {}
 
     for i, p in enumerate(files, 1):
         if cancel():
             break
-        if done_keys:
+        if resume_dir is not None:
             try:
-                sig = (p.name, sha256_file(p))
+                sig = (str(p),p.name,sha256_file(p))
             except OSError:
                 sig = None
             if sig in done_keys:
-                prev = next((r for r in results if (r.get('archivo'), r.get('sha256_entrada')) == sig), None)
-                progress(i, len(files), p.name, prev)
+                progress(i, len(files), p.name, done_keys[sig])
                 continue
+            # Retry unresolved/missing outputs with new settings; do not duplicate rows.
+            if sig:
+                results=[r for r in results if not (r.get('archivo')==p.name and r.get('sha256_entrada')==sig[2] and r.get('origen') in (None,str(p)))]
         progress(i - 1, len(files), p.name, None)
         stem, ext = media_name(p)
         out = run_dir / (stem + '_RECUPERACION_PARCIAL.' + ext)
-        if out.exists():
+        if any(x.name.startswith(stem + '_') for x in run_dir.iterdir()):
             out = run_dir / (stem + '_' + uuid4().hex[:8] + '_RECUPERACION_PARCIAL.' + ext)
-        r = recover_file(p, out, settings)
-        if r['estado'] not in ('RECUPERACION_PARCIAL', 'RECUPERACION_PARCIAL_SOLO_AUDIO') and out.exists():
-            out.unlink()
+        r = recover_file(p, out, settings, backups)
         results.append(r)
         progress(i, len(files), p.name, r)
         write_report(run_dir, results, len(files))
@@ -329,8 +442,8 @@ def run(files, dest, settings, progress=lambda *a: None, cancel=lambda: False, r
 
 
 def _atomic_write_text(path, content, encoding='utf-8'):
-    tmp = path.with_name(path.name + '.tmp')
-    with tmp.open('w', encoding=encoding, newline='') as f:
+    tmp = path.with_name(path.name + '.' + uuid4().hex + '.tmp')
+    with tmp.open('x', encoding=encoding, newline='') as f:
         f.write(content)
     os.replace(tmp, path)
 
@@ -338,8 +451,8 @@ def _atomic_write_text(path, content, encoding='utf-8'):
 def write_report(run_dir, results, total):
     run_dir = Path(run_dir)
     fields = list(dict.fromkeys(k for r in results for k in r)) or ['archivo', 'estado']
-    csv_tmp = run_dir / 'resultados.csv.tmp'
-    with csv_tmp.open('w', encoding='utf-8-sig', newline='') as f:
+    csv_tmp = run_dir / ('resultados.csv.' + uuid4().hex + '.tmp')
+    with csv_tmp.open('x', encoding='utf-8-sig', newline='') as f:
         w = csv.DictWriter(f, fieldnames=fields)
         w.writeheader()
         # Prevent CSV formula injection when opened in spreadsheet apps.
@@ -355,3 +468,4 @@ def write_report(run_dir, results, total):
         indent=2,
     )
     _atomic_write_text(run_dir / 'resultados.json', payload, encoding='utf-8')
+

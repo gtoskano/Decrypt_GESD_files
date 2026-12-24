@@ -59,3 +59,27 @@ The independent test of indexed MP4 used a synthetic 640×360, 25 fps video with
 
 Synthetic tests cover invalid input safety, separate output directories, ADTS size, invalid H.264 length, fully encrypted classification, independent JPEG recovery and (when FFmpeg is available) indexed MP4. Real media samples are never published.
 
+
+
+
+## 0.5.1-dev validation (experimental integration)
+
+- Prior 0.5.0-dev independent branch: Windows CI passed 33 tests; no merge.
+- One real indexless AVC/AAC input: 384 grouped blocks decoded by FFmpeg
+  without FAAD2, 7,685 AAC-LC frames, candidate cadence 44.1 kHz / 25 fps,
+  approximately 178.45 seconds of stereo audio. Eight candidate blocks
+  not validated; possible discontinuities. FLAC verified with strict
+  FFmpeg decoding; video remains unrecovered. Rate is inferred.
+- Twelve remaining WhatsApp JPEG suffixes: bounded exploratory reverse
+  MCU synchronization with combinations of standard Huffman tables did
+  not yield a trustworthy new reconstruction. A rare short-tail
+  syntactic match was rejected rather than declared a photo recovery.
+- Synthetic fixtures cover grouped AAC without FAAD2, backup exact suffix
+  matching including ZIP, ambiguous and incorrect candidates, short input
+  review only, output preservation and nested destination rejection.
+- Full 233-file regression remains pending because the complete set of
+  encrypted originals is not available to this test environment.
+- Integration test run on Linux: 40/40 pass, including all 33 inherited
+  tests and the seven new tests. A small real-sample regression retained
+  four previously partial image/video recoveries; not a complete corpus
+  regression. Windows build must complete independently.

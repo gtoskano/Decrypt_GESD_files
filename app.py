@@ -34,6 +34,8 @@ class App(tk.Tk):
         self.untrunc = tk.StringVar()
         self.max_mib = tk.StringVar(value='256')
         self.reference_dir = tk.StringVar()
+        self.backup_dir = tk.StringVar()
+        self.source_roots = set()
         self.resume_dir = tk.StringVar()
         self.status = tk.StringVar(value='Selecciona los archivos .gesd que quieras recuperar.')
         self.num = tk.StringVar(value='0 archivos')
@@ -123,6 +125,7 @@ class App(tk.Tk):
     def add_folder(self):
         d = filedialog.askdirectory(title='Carpeta con copias GESD')
         if d:
+            self.source_roots.add(Path(d).resolve())
             self.append(collect(d))
 
     def remove(self):
@@ -132,6 +135,7 @@ class App(tk.Tk):
 
     def clear(self):
         self.files = []
+        self.source_roots.clear()
         self.refresh()
 
     def choose_dest(self):
@@ -142,7 +146,7 @@ class App(tk.Tk):
     def options(self):
         w = tk.Toplevel(self)
         w.title('Opciones')
-        w.geometry('780x500')
+        w.geometry('820x560')
         w.transient(self)
         w.grab_set()
         f = ttk.Frame(w, padding=16)
@@ -156,6 +160,7 @@ class App(tk.Tk):
             ('untrunc (ejecutable externo opcional, MP4)', self.untrunc, 'file'),
             ('Límite por archivo (MiB)', self.max_mib, ''),
             ('Carpeta de JPG/MP4 sanos (opcional)', self.reference_dir, 'dir'),
+            ('Buscar copias sanas en respaldos/ZIP (opcional)', self.backup_dir, 'dir'),
             ('Reanudar lote previo (carpeta Olimpo_Recovery_*)', self.resume_dir, 'dir'),
         ]
         for i, (label, var, kind) in enumerate(rows):
@@ -195,7 +200,10 @@ class App(tk.Tk):
                 untrunc=self.untrunc.get().strip(),
                 max_mib=int(self.max_mib.get()),
                 reference_dir=self.reference_dir.get().strip(),
+                backup_dir=self.backup_dir.get().strip(),
             )
+            if s.backup_dir and not Path(s.backup_dir).is_dir():
+                raise ValueError('Carpeta de respaldos inexistente.')
             if s.reference_dir and not Path(s.reference_dir).is_dir():
                 raise ValueError('Carpeta de referencia inexistente.')
             if not 1 <= s.width <= 10000 or s.channels not in (3, 4) or not 0 <= s.jpeg_quality <= 100 or not 1 <= s.max_mib <= 1024:
@@ -217,7 +225,7 @@ class App(tk.Tk):
 
         def worker():
             try:
-                self.events.put(('done', run(files, dest, s, lambda *a: self.events.put(('step', a)), self.stop.is_set, resume_dir=resume)))
+                self.events.put(('done', run(files, dest, s, lambda *a: self.events.put(('step', a)), self.stop.is_set, resume_dir=resume, source_roots=tuple(self.source_roots))))
             except Exception as e:
                 self.events.put(('error', str(e)))
 
@@ -235,6 +243,7 @@ class App(tk.Tk):
                         state_label = {
                             'RECUPERACION_PARCIAL': 'Recuperación parcial',
                             'RECUPERACION_PARCIAL_SOLO_AUDIO': 'Solo audio (parcial)',
+                            'RESPALDO_COINCIDENTE': 'Respaldo coincidente',
                             'CLAVE_REQUERIDA': 'Clave requerida',
                         }.get(r['estado'], 'No recuperado')
                         self.tree.item(str(i - 1), values=(name, state_label, r.get('salida', r.get('motivo', ''))))
@@ -249,7 +258,8 @@ class App(tk.Tk):
                     if kind == 'done':
                         self.last, rows = payload
                         ok = sum(r['estado'] in ('RECUPERACION_PARCIAL', 'RECUPERACION_PARCIAL_SOLO_AUDIO') for r in rows)
-                        self.status.set(f'{ok}/{len(rows)} recuperaciones parciales. Originales preservados. Resultados: {self.last}')
+                        copias = sum(r['estado']=='RESPALDO_COINCIDENTE' for r in rows)
+                        self.status.set(f'{ok}/{len(rows)} parciales; {copias} respaldos coincidentes. Originales preservados. Resultados: {self.last}')
                         self.open.configure(state='normal')
                     else:
                         messagebox.showerror('Error', payload)
@@ -289,3 +299,4 @@ if __name__ == '__main__':
         root.destroy()
     else:
         App().mainloop()
+

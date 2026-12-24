@@ -256,8 +256,9 @@ def reconstruct(d, hint=1242, channels=3):
         w, ch, h, fcounts, unk_rows, d_pct = best_diag
         fdesc = ', '.join(f'{k}={v}' for k, v in fcounts.items())
         raise p.RecoveryError(
-            f'PNG_DEPENDENCIA_VERTICAL: geometría candidata {w}x{h} ({ch} ch), '
+            f'{"PNG_DEPENDENCIA_LZ77" if d_pct < 25 else "PNG_DEPENDENCIA_VERTICAL"}: geometría candidata {w}x{h} ({ch} ch), '
             f'{d_pct}% bytes DEFLATE exactos, filtros [{fdesc}, desc={unk_rows}]; '
-            f'sin filas independientes (None/Sub) suficientes para reconstruir píxeles exactos sin inventar datos.'
+            f'no se validaron suficientes píxeles independientes del prefijo perdido con esta geometría.'
         )
     raise p.RecoveryError('No se pudo inferir geometría y filtros del PNG preservado.')
+

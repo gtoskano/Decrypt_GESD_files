@@ -2,7 +2,7 @@ name: Windows build
 on:
   workflow_dispatch:
   push:
-    branches: [main]
+    branches: [main, chatty/recovery-0.5.1]
   pull_request:
 permissions:
   contents: read
@@ -59,4 +59,5 @@ jobs:
               --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --prerelease \
               --title "Olimpo Recovery 0.4.0-alpha (Windows x64)" --notes-file RELEASE_NOTES.md
           fi
+
 

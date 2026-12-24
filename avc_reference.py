@@ -443,11 +443,13 @@ def recover_aac_standalone(data, out, ffmpeg, folder='', faad=None):
     return dict(
         muestras_aac=len(frames),
         frecuencia_hz=rate,
+        frecuencia_estimada=True,
+        frecuencia_ambigua=(freq_idx,channels,rate) not in audio_configs,
         canales=channels,
         duracion_audio_s=round(len(frames) * 1024 / rate, 3),
         motor_aac='FAAD2+FFmpeg' if used_faad else 'FFmpeg ADTS',
         perfil=f'Audio AAC independiente ({rate} Hz, {channels} ch)',
-        nota='Video H.264 no validado; se rescató únicamente la pista de audio AAC intacta en contenedor M4A.',
+        nota='Video H.264 no validado; se rescató únicamente audio AAC en M4A; frecuencia/configuración estimadas y posibles saltos.',
     )
 
 
@@ -643,3 +645,4 @@ def reconstruct(data, out, ffmpeg, folder='', faad=None):
                     except (RecoveryError, subprocess.TimeoutExpired):
                         continue
     raise RecoveryError('Ningún perfil AVC de referencia permitió validar los fotogramas.')
+
