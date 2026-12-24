@@ -283,6 +283,19 @@ class App(tk.Tk):
 
 if __name__ == '__main__':
     if '--self-test' in sys.argv:
+        import importlib.util
+        from io import BytesIO
+        from PIL import Image
+        if getattr(sys, 'frozen', False):
+            for module in ('PIL.ImageMath', 'PIL._imagingmath'):
+                assert importlib.util.find_spec(module) is None, f'Unexpected vulnerable component: {module}'
+        for fmt in ('JPEG', 'PNG'):
+            image = BytesIO()
+            Image.new('RGB', (32, 32), (66, 99, 120)).save(image, fmt)
+            image.seek(0)
+            with Image.open(image, formats=[fmt]) as decoded:
+                decoded.load()
+                assert decoded.size == (32, 32) and decoded.format == fmt
         root = App()
         root.update()
         assert root.tree['columns'] == ('file', 'state', 'detail')
