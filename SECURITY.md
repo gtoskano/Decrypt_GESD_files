@@ -1,0 +1,24 @@
+# Security status / Estado de seguridad
+
+**Distribution hold — 0.5.1-dev Windows artifact.** Do not override a security warning. This branch is a test-only candidate; no new executable is distributed.
+
+## Evidence
+
+- Original source commit: `471076958a4d7bdc7cd53ce6f671a2a960c4b98e`
+- Original [build](https://github.com/gtoskano/Decrypt_GESD_files/actions/runs/51484990813), artifact 17727321127, 40 Windows unit tests passed. The original build had no antivirus gate.
+- SHA-256 of the downloaded ZIP: `12b31fdee33c349b86c56f273a5314e305dd3b085ff65241905d720d5d12a924`; SHA-256 of executable: `0dae3941223054db8de2054c867fdfc4a19d1ddd02be40466928895c2e842119`. Both matched GitHub's recorded values.
+- Static PE inspection: unsigned Windows x64 application, PyInstaller archive and expected Python/Tk/Pillow/NumPy contents; no execution performed during inspection. The 12 project modules' compiled Python code objects matched compilation of the corresponding verified public source files (Python 3.12, excluding source filename metadata). This is not an independent verification of every bundled native dependency or of the bootloader.
+- A source review examined imports and file/process access. Project code reads selected media/backups, creates outputs, and invokes configured media tools; it does not implement ransomware encryption, startup persistence or network uploads. This is a scoped review, not a guarantee of the behavior of dependencies or external tools. Automatic discovery of FFmpeg/FAAD2/untrunc is a remaining trust boundary: obtain binaries independently from trusted sources.
+- [Independent scanner and dependency audit workflow](https://github.com/gtoskano/Decrypt_GESD_files/actions/runs/51486980878) targets only the exact existing archive; does not execute or republish it. Defender signature refresh failed with an RPC error; therefore no Defender verdict from that run. Check the workflow for ClamAV status.
+- The dependency audit identified 77 vulnerability records in Pillow 11.3.0. These records do not establish malware or explain the Chrome verdict. Pillow 13.0.0 includes important upstream security fixes; a newer, unresolved [ImageMath advisory](https://github.com/python-pillow/Pillow/security/advisories/GHSA-rr9w-vmjp-9cg9) requires independent review before release. The project does not use ImageMath or TIFF recovery. The candidate restricts all image decode calls to JPEG/PNG, and its build script fails closed if the dependency audit cannot run or returns findings.
+
+## Distribution policy
+
+1. Never use a renamed or rewrapped binary to circumvent security systems.
+2. Use an isolated, patched test machine with working malware protection and only synthetic samples.
+3. Require clean dependency audit or a documented, independently reviewed mitigation and a patched dependency. Test all formats again after a dependency upgrade.
+4. For future release, pin and verify dependencies, attest exact executable provenance (GitHub Artifact Attestations), obtain publisher Authenticode signing, scan exact final signed artifact and submit suspected false-positive reports to the relevant vendors. Signing/attestation verifies origin, not absence of malware.
+5. Keep the release manual, with explicit review. Do not auto-promote this branch or replace the blocked artifact.
+6. Report concerns through GitHub privately if they contain sensitive information. Never upload users' private GESD files, recovered content or personal IDs to antivirus services.
+
+Sources: [Chrome download warnings](https://support.google.com/chrome/answer/6261569), [PyInstaller false-positive guidance](https://github.com/pyinstaller/pyinstaller/blob/develop/.github/ISSUE_TEMPLATE/antivirus.md), [Pillow 13.0.0 security release notes](https://pillow.readthedocs.io/en/stable/releasenotes/13.0.0.html), [GitHub build provenance guidance](https://docs.github.com/en/code-security/tutorials/implement-supply-chain-best-practices/securing-builds).
