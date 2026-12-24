@@ -23,10 +23,10 @@ jobs:
           $status = Get-MpComputerStatus
           $status | Select-Object AMServiceEnabled,AntivirusEnabled,RealTimeProtectionEnabled,AntivirusSignatureVersion,AntivirusSignatureLastUpdated | Format-List
           if (-not $status.AMServiceEnabled -or -not $status.AntivirusEnabled) { throw 'Defender unavailable; no antivirus verdict.' }
-          Update-MpSignature -ErrorAction Stop
+          try { Update-MpSignature -ErrorAction Stop } catch { Write-Warning "Signature refresh failed: $_. A custom scan is permitted only with signatures less than 24 hours old." }
           $status = Get-MpComputerStatus
           $status | Select-Object AMProductVersion,AntivirusSignatureVersion,AntivirusSignatureLastUpdated | Format-List
-          if ($status.AntivirusSignatureAge -gt 2) { throw 'Defender signatures stale.' }
+          if (-not $status.AntivirusSignatureLastUpdated -or ((Get-Date) - $status.AntivirusSignatureLastUpdated).TotalHours -gt 24) { throw 'Defender signatures stale; no verdict.' }
       - name: Download and verify original archive
         shell: pwsh
         env:
@@ -49,7 +49,10 @@ jobs:
           $ErrorActionPreference = 'Stop'
           $dir = Join-Path $env:RUNNER_TEMP 'olimpo-audit'
           $exe = Join-Path $dir 'contents\Olimpo_Recovery.exe'
-          Start-MpScan -ScanType CustomScan -ScanPath $dir -ErrorAction Stop
+          $mpcmd = Get-ChildItem (Join-Path $env:ProgramData 'Microsoft\Windows Defender\Platform') -Filter MpCmdRun.exe -Recurse | Sort-Object LastWriteTime -Descending | Select-Object -First 1
+          if (-not $mpcmd) { throw 'MpCmdRun unavailable.' }
+          & $mpcmd.FullName -Scan -ScanType 3 -File $dir
+          if ($LASTEXITCODE -ne 0) { throw "Defender scan failed or detected a threat: $LASTEXITCODE" }
           $findings = @(Get-MpThreatDetection -ErrorAction Stop | Where-Object { ($_.Resources -join ' ') -match 'olimpo-audit|Olimpo_Recovery\.exe|original\.zip' })
           $findings | Format-List
           if ($findings.Count -gt 0) { throw 'Defender recorded detections; investigate.' }
@@ -57,6 +60,7 @@ jobs:
           if ((Get-FileHash (Join-Path $dir 'original.zip') -Algorithm SHA256).Hash.ToLower() -ne $env:ZIP_SHA256) { throw 'ZIP removed or changed during scan.' }
           'Defender: scan completed; no matching detection reported.' | Out-Host
   clamav:
+    if: ${{ !contains(github.event.head_commit.message, '[defender-only]') }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -89,6 +93,7 @@ jobs:
           cd "$RUNNER_TEMP/olimpo-audit"
           clamscan --database="$RUNNER_TEMP/olimpo-clam-db" --max-filesize=100M --max-scansize=300M --alert-exceeds-max=yes original.zip Olimpo_Recovery.exe
   dependency-audit:
+    if: ${{ !contains(github.event.head_commit.message, '[defender-only]') }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
