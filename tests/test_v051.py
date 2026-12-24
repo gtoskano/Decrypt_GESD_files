@@ -3,6 +3,7 @@ import shutil
 import subprocess
 import tempfile
 import unittest
+from unittest.mock import patch
 import zipfile
 from pathlib import Path
 from PIL import Image
@@ -35,6 +36,19 @@ class Recovery051Tests(unittest.TestCase):
             self.assertEqual((base/r['salida']).read_bytes(),original)
             self.assertEqual(sha256_file(src),h)
             self.assertFalse((base/'unsafe.jpg').exists())
+
+    def test_backup_decoder_only_allows_jpeg_png(self):
+        with tempfile.TemporaryDirectory() as td:
+            base = Path(td)
+            original = self.photo()
+            p = base/'original.jpg.gesd'; p.write_bytes(realistic_gesd(original))
+            bk = base/'backup'; bk.mkdir(); (bk/'original.jpg').write_bytes(original)
+            with patch('backup_search.Image.open', wraps=Image.open) as decoder:
+                match, _ = BackupIndex(bk).match(p.read_bytes(), 'original.jpg', 1024*1024)
+                self.assertIsNotNone(match)
+                self.assertEqual(decoder.call_count, 2)
+                for call in decoder.call_args_list:
+                    self.assertEqual(call.kwargs['formats'], ['JPEG','PNG'])
 
     def test_short_backup_only_review_and_resume(self):
         with tempfile.TemporaryDirectory() as td:
