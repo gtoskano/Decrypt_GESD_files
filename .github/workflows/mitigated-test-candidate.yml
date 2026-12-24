@@ -1,0 +1,148 @@
+name: Windows mitigated test candidate
+on:
+  push:
+    branches: [chatty/test-executable-mitigated]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  audit:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Audit all pinned versions
+        run: |
+          set -euo pipefail
+          python3 -m venv "$RUNNER_TEMP/pip-audit-venv"
+          "$RUNNER_TEMP/pip-audit-venv/bin/python" -m pip install pip-audit
+          code=0
+          "$RUNNER_TEMP/pip-audit-venv/bin/python" -m pip_audit --no-deps --disable-pip --format json --output dependency-audit.json -r requirements-build-windows.txt || code=$?
+          if [ "$code" -gt 1 ]; then exit "$code"; fi
+          python3 scripts/check_candidate_audit.py dependency-audit.json
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: dependency-audit-evidence
+          path: dependency-audit.json
+          retention-days: 15
+  windows:
+    needs: audit
+    runs-on: windows-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+    outputs:
+      exe_hash: ${{ steps.digest.outputs.exe_hash }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
+        with:
+          python-version: '3.12'
+      - name: Install pinned wheel distributions and FFmpeg for tests
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          python -m pip install --no-deps --only-binary=:all: --report dependency-install.json -r requirements-build-windows.txt
+          if ($LASTEXITCODE -ne 0) { throw 'Wheel install failed' }
+          python -m pip check
+          if ($LASTEXITCODE -ne 0) { throw 'Dependency consistency failed' }
+          choco install ffmpeg -y --no-progress
+          if ($LASTEXITCODE -ne 0) { throw 'FFmpeg install failed' }
+          "C:\ProgramData\chocolatey\bin" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+      - name: Run all source tests
+        shell: pwsh
+        run: |
+          python -m unittest discover -s tests -v
+          if ($LASTEXITCODE -ne 0) { throw 'Unit tests failed' }
+          python app.py --self-test
+          if ($LASTEXITCODE -ne 0) { throw 'Source GUI test failed' }
+      - name: Compile without the unused vulnerable ImageMath components
+        shell: pwsh
+        run: |
+          python -m PyInstaller --clean --noconfirm --onefile --windowed --name Olimpo_Recovery --hidden-import PIL.Image --hidden-import PIL.JpegImagePlugin --hidden-import PIL.PngImagePlugin --exclude-module PIL.ImageMath --exclude-module PIL._imagingmath app.py
+          if ($LASTEXITCODE -ne 0) { throw 'Compilation failed' }
+          python scripts/check_frozen_candidate.py dist/Olimpo_Recovery.exe
+          if ($LASTEXITCODE -ne 0) { throw 'Archive exclusion gate failed; do not distribute' }
+      - name: Validate actual frozen application in isolated Windows runner
+        shell: pwsh
+        run: |
+          $p = Start-Process -FilePath (Join-Path $PWD 'dist\Olimpo_Recovery.exe') -ArgumentList '--self-test' -PassThru
+          if (-not $p.WaitForExit(60000)) { Stop-Process -Id $p.Id -Force; throw 'Frozen GUI test timed out' }
+          if ($p.ExitCode -ne 0) { throw "Frozen test failed: $($p.ExitCode)" }
+      - name: Record build identity and SHA256
+        id: digest
+        shell: pwsh
+        run: |
+          $hash = (Get-FileHash dist\Olimpo_Recovery.exe -Algorithm SHA256).Hash.ToLower()
+          "$hash  Olimpo_Recovery.exe" | Set-Content -Encoding ascii dist\SHA256SUMS.txt
+          "exe_hash=$hash" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          "Source commit: $env:GITHUB_SHA; Windows EXE SHA256: $hash"
+          Get-AuthenticodeSignature -FilePath dist\Olimpo_Recovery.exe | Select-Object Status,StatusMessage | Format-List
+          Copy-Item dependency-install.json dist\dependency-install.json
+          @"
+          TEST CANDIDATE ONLY: 0.5.2-test-mitigated.
+          Partial media reconstruction, not cryptographic decryption.
+          Pillow 13.0.0 remains flagged by dependency audit; its unused affected
+          ImageMath Python and native modules are excluded and their absence
+          verified in the frozen executable and runtime.
+          Authenticode signing is not available; attestation verifies provenance,
+          not absence of malware. Do not override Chrome/antivirus warnings.
+          Test only using copies on a patched, protected test PC.
+          "@ | Set-Content -Encoding utf8 dist\READ_ME_FIRST.txt
+      - name: Attest exact executable build provenance
+        uses: actions/attest-build-provenance@0f67c3f4856b2e3261c31976d6725780e5e4c373
+        with:
+          subject-path: dist/Olimpo_Recovery.exe
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: internal-candidate-pending-scan
+          path: |
+            dist/Olimpo_Recovery.exe
+            dist/SHA256SUMS.txt
+            dist/dependency-install.json
+            dist/READ_ME_FIRST.txt
+          if-no-files-found: error
+          retention-days: 5
+  scan:
+    needs: windows
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - name: Install and update ClamAV
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y clamav clamav-freshclam
+          sudo install -d -m 755 -o clamav -g clamav /tmp/olimpo-clam-db
+          sudo freshclam --config-file=/etc/clamav/freshclam.conf --datadir=/tmp/olimpo-clam-db --log=/tmp/olimpo-clam-db/freshclam.log --stdout
+          clamscan --database=/tmp/olimpo-clam-db --version
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: internal-candidate-pending-scan
+          path: candidate
+      - name: Verify expected EXE hash and GitHub attestation, scan exactly that binary
+        shell: bash
+        env:
+          EXPECTED_HASH: ${{ needs.windows.outputs.exe_hash }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          cd candidate
+          printf '%s  Olimpo_Recovery.exe\n' "$EXPECTED_HASH" | sha256sum -c -
+          sha256sum -c SHA256SUMS.txt
+          gh attestation verify Olimpo_Recovery.exe --repo "$GITHUB_REPOSITORY"
+          clamscan --database=/tmp/olimpo-clam-db --max-filesize=100M --max-scansize=300M --alert-exceeds-max=yes Olimpo_Recovery.exe | tee CLAMAV_REPORT.txt
+          printf '%s  Olimpo_Recovery.exe\n' "$EXPECTED_HASH" | sha256sum -c -
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: Olimpo-Recovery-Windows-x64-0.5.2-TEST
+          path: candidate/*
+          if-no-files-found: error
+          retention-days: 30
+# No main branch changes, release or production deployment.
