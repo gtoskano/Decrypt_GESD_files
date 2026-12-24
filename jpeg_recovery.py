@@ -564,7 +564,7 @@ def reconstruct(src, quality=0, profile=None):
         hdr_ba[sof + 1:sof + 3] = height.to_bytes(2, 'big')
         hdr_ba[sof + 3:sof + 5] = width.to_bytes(2, 'big')
         out = bytes(hdr_ba) + write_bits(d, start, end, replacements) + b'\xff\xd9'
-        with Image.open(io.BytesIO(out)) as im:
+        with Image.open(io.BytesIO(out), formats=["JPEG"]) as im:
             im.load()
             if im.size != (width, height):
                 raise RecoveryError('JPEG de salida no valida.')
@@ -585,3 +585,4 @@ def reconstruct(src, quality=0, profile=None):
     if last_err is not None:
         raise last_err
     raise RecoveryError('No se pudo sincronizar JPEG estándar o deducir ancho con confianza.')
+
