@@ -1,0 +1,111 @@
+# Exact existing artifact only; never execute or republish it.
+name: Distribution security audit
+on:
+  push:
+    branches: [chatty/distribution-audit]
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+env:
+  ARTIFACT_ID: '17727321127'
+  ZIP_SHA256: '12b31fdee33c349b86c56f273a5314e305dd3b085ff65241905d720d5d12a924'
+  EXE_SHA256: '0dae3941223054db8de2054c867fdfc4a19d1ddd02be40466928895c2e842119'
+jobs:
+  defender:
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - name: Check Defender and refresh signatures
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $status = Get-MpComputerStatus
+          $status | Select-Object AMServiceEnabled,AntivirusEnabled,RealTimeProtectionEnabled,AntivirusSignatureVersion,AntivirusSignatureLastUpdated | Format-List
+          if (-not $status.AMServiceEnabled -or -not $status.AntivirusEnabled) { throw 'Defender unavailable; no antivirus verdict.' }
+          Update-MpSignature -ErrorAction Stop
+          $status = Get-MpComputerStatus
+          $status | Select-Object AMProductVersion,AntivirusSignatureVersion,AntivirusSignatureLastUpdated | Format-List
+          if ($status.AntivirusSignatureAge -gt 2) { throw 'Defender signatures stale.' }
+      - name: Download and verify original archive
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $dir = Join-Path $env:RUNNER_TEMP 'olimpo-audit'
+          New-Item -ItemType Directory -Path $dir | Out-Null
+          $zip = Join-Path $dir 'original.zip'
+          curl.exe --fail --silent --show-error --location --output $zip -H "Authorization: Bearer $env:GH_TOKEN" -H "Accept: application/vnd.github+json" "$env:GITHUB_API_URL/repos/$env:GITHUB_REPOSITORY/actions/artifacts/$env:ARTIFACT_ID/zip"
+          if ($LASTEXITCODE -ne 0) { throw 'Artifact download failed.' }
+          if ((Get-FileHash $zip -Algorithm SHA256).Hash.ToLower() -ne $env:ZIP_SHA256) { throw 'ZIP digest mismatch.' }
+          Expand-Archive -LiteralPath $zip -DestinationPath (Join-Path $dir 'contents')
+          $exe = Join-Path $dir 'contents\Olimpo_Recovery.exe'
+          if ((Get-FileHash $exe -Algorithm SHA256).Hash.ToLower() -ne $env:EXE_SHA256) { throw 'EXE digest mismatch.' }
+          Get-AuthenticodeSignature -FilePath $exe | Select-Object Status,StatusMessage | Format-List
+      - name: Scan without executing
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $dir = Join-Path $env:RUNNER_TEMP 'olimpo-audit'
+          $exe = Join-Path $dir 'contents\Olimpo_Recovery.exe'
+          Start-MpScan -ScanType CustomScan -ScanPath $dir -ErrorAction Stop
+          $findings = @(Get-MpThreatDetection -ErrorAction Stop | Where-Object { ($_.Resources -join ' ') -match 'olimpo-audit|Olimpo_Recovery\.exe|original\.zip' })
+          $findings | Format-List
+          if ($findings.Count -gt 0) { throw 'Defender recorded detections; investigate.' }
+          if ((Get-FileHash $exe -Algorithm SHA256).Hash.ToLower() -ne $env:EXE_SHA256) { throw 'Executable removed or changed during scan.' }
+          if ((Get-FileHash (Join-Path $dir 'original.zip') -Algorithm SHA256).Hash.ToLower() -ne $env:ZIP_SHA256) { throw 'ZIP removed or changed during scan.' }
+          'Defender: scan completed; no matching detection reported.' | Out-Host
+  clamav:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Install and update ClamAV
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y clamav clamav-freshclam
+          mkdir "$RUNNER_TEMP/olimpo-clam-db"
+          printf 'DatabaseDirectory %s\nDatabaseMirror database.clamav.net\n' "$RUNNER_TEMP/olimpo-clam-db" > "$RUNNER_TEMP/olimpo-freshclam.conf"
+          freshclam --config-file="$RUNNER_TEMP/olimpo-freshclam.conf"
+          clamscan --database="$RUNNER_TEMP/olimpo-clam-db" --version
+      - name: Download and verify original archive
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir "$RUNNER_TEMP/olimpo-audit"
+          cd "$RUNNER_TEMP/olimpo-audit"
+          curl --fail --silent --show-error --location --output original.zip -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github+json" "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/actions/artifacts/$ARTIFACT_ID/zip"
+          printf '%s  original.zip\n' "$ZIP_SHA256" | sha256sum -c -
+          unzip -q original.zip
+          printf '%s  Olimpo_Recovery.exe\n' "$EXE_SHA256" | sha256sum -c -
+      - name: Scan ZIP and EXE without executing
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/olimpo-audit"
+          clamscan --database="$RUNNER_TEMP/olimpo-clam-db" --max-filesize=100M --max-scansize=300M --alert-exceeds-max=yes original.zip Olimpo_Recovery.exe
+  dependency-audit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Audit Python packages from original build
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 -m venv "$RUNNER_TEMP/pip-audit-venv"
+          "$RUNNER_TEMP/pip-audit-venv/bin/python" -m pip install pip-audit
+          cat > "$RUNNER_TEMP/original-requirements.txt" <<'EOF'
+          Pillow==11.3.0
+          numpy==2.2.6
+          pyinstaller==6.16.0
+          altgraph==0.17.5
+          pefile==2023.2.7
+          pyinstaller-hooks-contrib==2026.11
+          pywin32-ctypes==0.2.3
+          setuptools==84.2.1
+          EOF
+          "$RUNNER_TEMP/pip-audit-venv/bin/python" -m pip_audit --no-deps --disable-pip -r "$RUNNER_TEMP/original-requirements.txt"
