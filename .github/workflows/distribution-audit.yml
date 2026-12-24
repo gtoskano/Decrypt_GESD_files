@@ -13,6 +13,7 @@ env:
   EXE_SHA256: '0dae3941223054db8de2054c867fdfc4a19d1ddd02be40466928895c2e842119'
 jobs:
   defender:
+    if: ${{ !contains(github.event.head_commit.message, '[clamav-only]') }}
     runs-on: windows-latest
     timeout-minutes: 15
     steps:
@@ -61,7 +62,7 @@ jobs:
           'Defender: scan completed; no matching detection reported.' | Out-Host
   clamav:
     if: ${{ !contains(github.event.head_commit.message, '[defender-only]') }}
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
       - name: Install and update ClamAV
@@ -70,10 +71,9 @@ jobs:
           set -euo pipefail
           sudo apt-get update
           sudo apt-get install -y clamav clamav-freshclam
-          mkdir "$RUNNER_TEMP/olimpo-clam-db"
-          printf 'DatabaseDirectory %s\nDatabaseMirror database.clamav.net\n' "$RUNNER_TEMP/olimpo-clam-db" > "$RUNNER_TEMP/olimpo-freshclam.conf"
-          freshclam --config-file="$RUNNER_TEMP/olimpo-freshclam.conf"
-          clamscan --database="$RUNNER_TEMP/olimpo-clam-db" --version
+          sudo install -d -m 755 -o clamav -g clamav /tmp/olimpo-clam-db
+          sudo freshclam --config-file=/etc/clamav/freshclam.conf --datadir=/tmp/olimpo-clam-db --log=/tmp/olimpo-clam-db/freshclam.log --stdout
+          clamscan --database=/tmp/olimpo-clam-db --version
       - name: Download and verify original archive
         shell: bash
         env:
@@ -91,9 +91,9 @@ jobs:
         run: |
           set -euo pipefail
           cd "$RUNNER_TEMP/olimpo-audit"
-          clamscan --database="$RUNNER_TEMP/olimpo-clam-db" --max-filesize=100M --max-scansize=300M --alert-exceeds-max=yes original.zip Olimpo_Recovery.exe
+          clamscan --database=/tmp/olimpo-clam-db --max-filesize=100M --max-scansize=300M --alert-exceeds-max=yes original.zip Olimpo_Recovery.exe
   dependency-audit:
-    if: ${{ !contains(github.event.head_commit.message, '[defender-only]') }}
+    if: ${{ !contains(github.event.head_commit.message, '[defender-only]') && !contains(github.event.head_commit.message, '[clamav-only]') }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
