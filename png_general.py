@@ -163,7 +163,7 @@ def render(a, b, c, w, ch, h):
             v = np.logical_and.accumulate(v.reshape(w, ch), axis=0).reshape(-1)
         known[j] = v
         last = v
-    with Image.open(io.BytesIO(build_filtered(aa, w, h, ch))) as im:
+    with Image.open(io.BytesIO(build_filtered(aa, w, h, ch)), formats=["PNG"]) as im:
         im.load()
         pix = np.asarray(im).copy()
     pixel_known = known.reshape(h, w, ch).all(axis=2)
