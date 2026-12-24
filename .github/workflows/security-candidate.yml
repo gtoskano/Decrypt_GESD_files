@@ -1,0 +1,51 @@
+name: Security candidate (source only)
+on:
+  push:
+    branches: [chatty/security-candidate]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  test-source:
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
+        with:
+          python-version: '3.12'
+      - name: Install runtime and test-only FFmpeg
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          python -m pip install --no-deps -r requirements-runtime.txt
+          if ($LASTEXITCODE -ne 0) { throw 'Runtime dependency install failed' }
+          python -m pip check
+          if ($LASTEXITCODE -ne 0) { throw 'Runtime dependency consistency failed' }
+          choco install ffmpeg -y --no-progress
+          if ($LASTEXITCODE -ne 0) { throw 'FFmpeg install failed' }
+          "C:\ProgramData\chocolatey\bin" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+      - name: Run unit tests and GUI self-test (source)
+        shell: pwsh
+        run: |
+          python -m unittest discover -s tests -v
+          if ($LASTEXITCODE -ne 0) { throw 'Unit tests failed' }
+          python app.py --self-test
+          if ($LASTEXITCODE -ne 0) { throw 'GUI smoke test failed' }
+  dependency-audit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Audit pinned dependency versions (fail closed)
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 -m venv "$RUNNER_TEMP/pip-audit-venv"
+          "$RUNNER_TEMP/pip-audit-venv/bin/python" -m pip install pip-audit
+          "$RUNNER_TEMP/pip-audit-venv/bin/python" -m pip_audit --no-deps --disable-pip -r requirements-build-windows.txt
+# Deliberately no build, artifact upload, release, or deployment jobs.
