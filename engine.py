@@ -31,7 +31,7 @@ from png_general import reconstruct as native_png
 from video_recovery import indexed_mp4, recover_m4a, recover_mp4, extract_audio_config_from_moov
 
 EXTENSIONS = ('.png.gesd', '.jpg.gesd', '.jpeg.gesd', '.m4a.gesd', '.mp4.gesd')
-VERSION = '0.5.2-security-dev'
+VERSION = '0.5.2-test-mitigated'
 
 
 @dataclass
