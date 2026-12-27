@@ -89,8 +89,8 @@ def _classify_diagnostic(msg, key_type=''):
         return 'JPEG_PROGRESIVO_SOF2'
     if 'JPEG_PROGRESIVO_SOLO_REFINAMIENTO' in msg:
         return 'JPEG_PROGRESIVO_SOLO_REFINAMIENTO'
-    if 'JPEG_DHT_OPTIMIZADA_DESCONOCIDA' in msg:
-        return 'JPEG_DHT_OPTIMIZADA_DESCONOCIDA'
+    if 'JPEG_ENTROPIA_NO_SINCRONIZADA' in msg:
+        return 'JPEG_ENTROPIA_NO_SINCRONIZADA'
     if 'JPEG_SIN_ENTROPIA_VALIDA' in msg:
         return 'JPEG_SIN_ENTROPIA_VALIDA'
     if 'PNG_DEPENDENCIA_LZ77' in msg:

@@ -329,83 +329,321 @@ def interval_unfilter_sound(res, filt, f_known, valid_mask):
     return lo_out, hi_out
 
 
+_MASK256 = (1 << 256) - 1
+_BIT256 = tuple(1 << i for i in range(256))
+
+
+def _rotl256(mask, shift):
+    s = shift & 255
+    if s == 0 or mask == _MASK256:
+        return mask
+    return ((mask << s) | (mask >> (256 - s))) & _MASK256
+
+
+def _mask_runs(mask):
+    if mask == _MASK256:
+        return ((0, 255),)
+    if (mask & (mask - 1)) == 0:
+        v = mask.bit_length() - 1
+        return ((v, v),)
+    runs = []
+    m = mask
+    while m:
+        lsb = m & -m
+        lo = lsb.bit_length() - 1
+        shifted = m + lsb
+        diff = shifted & ~m
+        if diff == 0:
+            runs.append((lo, 255))
+            break
+        hi = (diff & -diff).bit_length() - 2
+        runs.append((lo, hi))
+        m &= ~(((1 << (hi - lo + 1)) - 1) << lo)
+    return tuple(runs)
+
+
+def _avg_dom256(ma, mb):
+    if ma == _MASK256 and mb == _MASK256:
+        return _MASK256
+    if ma == _MASK256 and (mb & (mb - 1)) == 0:
+        return ((1 << 128) - 1) << ((mb.bit_length() - 1) >> 1)
+    if mb == _MASK256 and (ma & (ma - 1)) == 0:
+        return ((1 << 128) - 1) << ((ma.bit_length() - 1) >> 1)
+    out = 0
+    for a0, a1 in _mask_runs(ma):
+        for b0, b1 in _mask_runs(mb):
+            lo = (a0 + b0) >> 1
+            hi = (a1 + b1) >> 1
+            out |= ((1 << (hi - lo + 1)) - 1) << lo
+            if out == _MASK256:
+                return _MASK256
+    return out
+
+
+def _paeth_dom256(ma, mb, mc):
+    if ma == mb == mc and (ma & (ma - 1)) == 0:
+        return ma
+    if ma.bit_count() * mb.bit_count() * mc.bit_count() <= 64:
+        out = 0
+        va = [i for i in range(256) if (ma >> i) & 1]
+        vb = [i for i in range(256) if (mb >> i) & 1]
+        vc = [i for i in range(256) if (mc >> i) & 1]
+        for a in va:
+            for b in vb:
+                ab = a + b
+                for c in vc:
+                    pv = ab - c
+                    pa = abs(pv - a)
+                    pb = abs(pv - b)
+                    pc = abs(pv - c)
+                    pe = a if (pa <= pb and pa <= pc) else (b if pb <= pc else c)
+                    out |= _BIT256[pe]
+        return out
+    return ma | mb | mc
+
+
+def bitset256_unfilter_sound(res, filt, f_known, valid_mask, eq_grid=None, f_eq=None):
+    """Mathematically sound 256-bit modular domain propagation + symbolic LZ77/Paeth cancellation.
+
+    Strictly dominates convex interval arithmetic [lo, hi] because modular wraparound
+    (255 -> 0) is an exact circular rotation with zero information loss, Paeth obeys
+    Paeth(a, b, c) in {a, b, c} (<= A | B | C), and symbolic horizontal/vertical equality
+    cancels unknown vertical dependencies (Paeth(a, u, u) == a, Paeth(u, b, u) == b).
+    Guarantees: bit(M[r, x, c], true_pixel[r, x, c]) == 1 everywhere (0 false positives).
+    """
+    H, W, C = res.shape
+    exact_val = np.zeros((H, W, C), dtype=np.uint8)
+    exact_mask = np.zeros((H, W, C), dtype=bool)
+    var_dom = {}
+    if f_eq is not None:
+        for r in range(H):
+            if not f_known[r] and f_eq[r] >= 0:
+                var_dom[int(f_eq[r])] = 0b11111
+
+    prev_m = [[_MASK256] * C for _ in range(W)]
+    prev_sl = [[False] * C for _ in range(W)]
+    res_l = res.tolist()
+    vm_l = valid_mask.tolist()
+    eq_l = eq_grid.tolist() if eq_grid is not None else None
+
+    for r in range(H):
+        cur_m = [[_MASK256] * C for _ in range(W)]
+        cur_sl = [[False] * C for _ in range(W)]
+        if not f_known[r] or filt[r] > 4:
+            prev_m, prev_sl = cur_m, cur_sl
+            continue
+        f = int(filt[r])
+        er_r = res_l[r]
+        vm_r = vm_l[r]
+        eq_r = eq_l[r] if eq_l is not None else None
+
+        if f == 0:
+            for x in range(W):
+                for c in range(C):
+                    if vm_r[x][c]:
+                        cur_m[x][c] = _BIT256[er_r[x][c]]
+                    elif eq_r is not None and eq_r[x][c] in var_dom:
+                        cur_m[x][c] = var_dom[eq_r[x][c]]
+                    if x > 0:
+                        if vm_r[x][c] and vm_r[x - 1][c] and er_r[x][c] == er_r[x - 1][c]:
+                            cur_sl[x][c] = True
+                        elif eq_r is not None and (not vm_r[x][c]) and (not vm_r[x - 1][c]) and eq_r[x][c] >= 0 and eq_r[x][c] == eq_r[x - 1][c]:
+                            cur_sl[x][c] = True
+        elif f == 1:
+            for c in range(C):
+                am = _BIT256[0]
+                for x in range(W):
+                    if vm_r[x][c]:
+                        e = er_r[x][c]
+                        am = _rotl256(am, e)
+                        if x > 0 and e == 0:
+                            cur_sl[x][c] = True
+                    elif eq_r is not None and eq_r[x][c] in var_dom and am != _MASK256:
+                        dm = 0
+                        vd = var_dom[eq_r[x][c]]
+                        for dv in range(5):
+                            if (vd >> dv) & 1:
+                                dm |= _rotl256(am, dv)
+                        am = dm
+                    else:
+                        am = _MASK256
+                    cur_m[x][c] = am
+        elif f == 2:
+            for x in range(W):
+                for c in range(C):
+                    if vm_r[x][c]:
+                        e = er_r[x][c]
+                        cur_m[x][c] = _rotl256(prev_m[x][c], e)
+                        if x > 0 and prev_sl[x][c] and vm_r[x - 1][c] and er_r[x - 1][c] == e:
+                            cur_sl[x][c] = True
+                    elif eq_r is not None and eq_r[x][c] in var_dom and prev_m[x][c] != _MASK256:
+                        dm = 0
+                        vd = var_dom[eq_r[x][c]]
+                        for dv in range(5):
+                            if (vd >> dv) & 1:
+                                dm |= _rotl256(prev_m[x][c], dv)
+                        cur_m[x][c] = dm
+        elif f == 3:
+            for c in range(C):
+                am = _BIT256[0]
+                for x in range(W):
+                    if vm_r[x][c]:
+                        am = _rotl256(_avg_dom256(am, prev_m[x][c]), er_r[x][c])
+                    else:
+                        am = _MASK256
+                    cur_m[x][c] = am
+                    if x > 0 and am != _MASK256 and cur_m[x - 1][c] == am and (am & (am - 1)) == 0:
+                        cur_sl[x][c] = True
+        elif f == 4:
+            for c in range(C):
+                am = _BIT256[0]
+                cm = _BIT256[0]
+                prev_su = False
+                for x in range(W):
+                    bm = prev_m[x][c]
+                    cur_su = False
+                    if vm_r[x][c]:
+                        e = er_r[x][c]
+                        if x == 0:
+                            pm = bm
+                            cur_su = (e == 0)
+                        elif prev_sl[x][c]:
+                            pm = am
+                            if e == 0:
+                                cur_sl[x][c] = True
+                        elif prev_su:
+                            pm = bm
+                            if e == 0:
+                                cur_su = True
+                        else:
+                            pm = _paeth_dom256(am, bm, cm)
+                        am = _rotl256(pm, e)
+                    else:
+                        am = _MASK256
+                    cur_m[x][c] = am
+                    if x > 0 and not cur_sl[x][c] and (am & (am - 1)) == 0 and am == cur_m[x - 1][c]:
+                        cur_sl[x][c] = True
+                    if not cur_su and (am & (am - 1)) == 0 and am == bm:
+                        cur_su = True
+                    cm = bm
+                    prev_su = cur_su
+
+        for x in range(W):
+            for c in range(C):
+                m = cur_m[x][c]
+                if m and (m & (m - 1)) == 0:
+                    exact_val[r, x, c] = m.bit_length() - 1
+                    exact_mask[r, x, c] = True
+        prev_m, prev_sl = cur_m, cur_sl
+    return exact_val, exact_mask
+
+
 def render(a, b, c, w, ch, h):
     step = w * ch + 1
     off = len(a) - h * step
-    aa = np.frombuffer(a[off:], dtype=np.uint8).reshape(h, step)
-    bb = np.frombuffer(b[off:], dtype=np.uint8).reshape(h, step)
-    cc = np.frombuffer(c[off:], dtype=np.uint8).reshape(h, step)
-    masks = (aa == bb) & (aa == cc)
+    vals, known, eq_id = decode_tagged(a, b, c)
+    mv = vals[off:].reshape(h, step)
+    mk = known[off:].reshape(h, step)
+    me = eq_id[off:].reshape(h, step)
 
-    res = aa[:, 1:].reshape(h, w, ch)
-    filt = aa[:, 0]
-    f_known = masks[:, 0]
-    valid_mask = masks[:, 1:].reshape(h, w, ch)
+    res = mv[:, 1:].reshape(h, w, ch)
+    filt = mv[:, 0]
+    f_known = mk[:, 0]
+    f_eq = me[:, 0]
+    valid_mask = mk[:, 1:].reshape(h, w, ch)
+    eq_grid = me[:, 1:].reshape(h, w, ch)
 
-    lo, hi = interval_unfilter_sound(res, filt, f_known, valid_mask)
-    exact_ch = (lo == hi)
+    exact_val, exact_ch = bitset256_unfilter_sound(res, filt, f_known, valid_mask, eq_grid=eq_grid, f_eq=f_eq)
     pixel_known = exact_ch.all(axis=2)
     alpha_assumed = False
+    single_channel = None
     count = int(pixel_known.sum())
 
     # RGBA exact-RGB rescue: if all 3 RGB channels are 100% mathematically proven bit-exact
     # on far more pixels than 4-channel proof (because constant Alpha=255 residuals were
-    # LZ77-chained to the lost window), preserve the exact RGB pixels while explicitly
-    # flagging alpha as opaque-assumed.
+    # LZ77-chained to the lost window), preserve exact RGB while flagging alpha explicitly.
     if ch == 4:
         rgb_exact = exact_ch[:, :, :3].all(axis=2)
         rgb_count = int(rgb_exact.sum())
-        if rgb_count >= max(100, count * 3):
+        if rgb_count >= max(24, count * 3):
             pixel_known = rgb_exact
             count = rgb_count
             alpha_assumed = True
 
-    if count < 100:
+    # Independent per-channel exact rescue: if fewer than 24 full-RGB pixels were proven exact,
+    # check whether an individual R, G, or B channel has >= 150 proven exact bytes; output ONLY
+    # that single channel in grayscale without ever fabricating missing channels.
+    if count < 24 and ch in (3, 4):
+        ch_counts = [int(exact_ch[:, :, ci].sum()) for ci in range(3)]
+        best_ci = int(np.argmax(ch_counts))
+        if ch_counts[best_ci] >= 150:
+            pixel_known = exact_ch[:, :, best_ci]
+            count = ch_counts[best_ci]
+            single_channel = ('R', 'G', 'B')[best_ci]
+
+    if count < 24:
         return None
 
     rgba = np.zeros((h, w, 4), dtype=np.uint8)
-    if ch == 1:
-        pix = lo[:, :, 0]
+    if single_channel is not None:
+        ci = ('R', 'G', 'B').index(single_channel)
+        pix = exact_val[:, :, ci]
+        rgba[:, :, 0] = pix
+        rgba[:, :, 1] = pix
+        rgba[:, :, 2] = pix
+        rgba[:, :, 3] = 255
+        opaque = 0.75  # tie-break strictly below full-RGB multi-channel proof
+    elif ch == 1:
+        pix = exact_val[:, :, 0]
         rgba[:, :, 0] = pix
         rgba[:, :, 1] = pix
         rgba[:, :, 2] = pix
         rgba[:, :, 3] = 255
         opaque = 1.0
     elif ch == 2:
-        rgba[:, :, 0] = lo[:, :, 0]
-        rgba[:, :, 1] = lo[:, :, 0]
-        rgba[:, :, 2] = lo[:, :, 0]
-        rgba[:, :, 3] = lo[:, :, 1]
-        opaque = float((lo[:, :, 1][pixel_known] == 255).mean())
+        rgba[:, :, 0] = exact_val[:, :, 0]
+        rgba[:, :, 1] = exact_val[:, :, 0]
+        rgba[:, :, 2] = exact_val[:, :, 0]
+        rgba[:, :, 3] = exact_val[:, :, 1]
+        opaque = float((exact_val[:, :, 1][pixel_known] == 255).mean())
     elif ch == 3:
-        rgba[:, :, :3] = lo[:, :, :3]
+        rgba[:, :, :3] = exact_val[:, :, :3]
         rgba[:, :, 3] = 255
         opaque = 1.0
     else:
-        rgba[:, :, :3] = lo[:, :, :3]
+        rgba[:, :, :3] = exact_val[:, :, :3]
         if alpha_assumed:
             rgba[:, :, 3] = 255
-            opaque = 0.92  # slight tie-break below full 4-channel exact proof
+            # Verify physical Alpha-channel residual concentration (constant alpha -> near-100% zero
+            # or LZ77-chained residuals exclusively in channel 3, vs uniform across RGB in true ch=3).
+            vm_a = valid_mask[:, 1:, 3]
+            vm_rgb = valid_mask[:, 1:, :3]
+            a_zero = float(np.mean(res[:, 1:, 3][vm_a] == 0)) if np.any(vm_a) else 0.0
+            rgb_zero = float(np.mean(res[:, 1:, :3][vm_rgb] == 0)) if np.any(vm_rgb) else 0.0
+            a_taint = 1.0 - float(vm_a.mean())
+            rgb_taint = 1.0 - float(vm_rgb.mean())
+            has_alpha_sig = (a_zero > 0.70 and a_zero > rgb_zero + 0.35) or (a_taint > 0.70 and a_taint > rgb_taint + 0.35)
+            opaque = 1.25 if has_alpha_sig else 0.75
         else:
-            rgba[:, :, 3] = lo[:, :, 3]
-            opaque = float((lo[:, :, 3][pixel_known] == 255).mean())
+            rgba[:, :, 3] = exact_val[:, :, 3]
+            opaque = float((exact_val[:, :, 3][pixel_known] == 255).mean())
     rgba[~pixel_known] = 0
 
-    # Score by valid exact BYTES weighted by horizontal smoothness (disambiguates equal-stride w*ch).
-    valid_bytes = count * (3 if alpha_assumed else ch)
+    valid_bytes = count * (1 if single_channel is not None else (3 if alpha_assumed else ch))
     pair_mask = pixel_known[:, 1:] & pixel_known[:, :-1]
     if np.any(pair_mask):
-        if ch == 1:
-            dx = np.abs(lo[:, 1:, 0].astype(np.int16) - lo[:, :-1, 0].astype(np.int16))[pair_mask]
-        elif ch == 2:
-            dx = np.abs(lo[:, 1:, 0].astype(np.int16) - lo[:, :-1, 0].astype(np.int16))[pair_mask]
+        if single_channel is not None:
+            ci = ('R', 'G', 'B').index(single_channel)
+            dx = np.abs(exact_val[:, 1:, ci].astype(np.int16) - exact_val[:, :-1, ci].astype(np.int16))[pair_mask]
+        elif ch in (1, 2):
+            dx = np.abs(exact_val[:, 1:, 0].astype(np.int16) - exact_val[:, :-1, 0].astype(np.int16))[pair_mask]
         else:
-            dx = np.abs(lo[:, 1:, :3].astype(np.int16) - lo[:, :-1, :3].astype(np.int16))[pair_mask]
+            dx = np.abs(exact_val[:, 1:, :3].astype(np.int16) - exact_val[:, :-1, :3].astype(np.int16))[pair_mask]
         smooth = 1.0 / (1.0 + float(dx.mean()) / 32.0)
     else:
         smooth = 0.5
     score = valid_bytes * (0.3 + 0.7 * opaque) * smooth
-    return rgba, count, score, opaque, alpha_assumed
+    return rgba, count, score, opaque, alpha_assumed, single_channel
 
 
 def _good_filter0_rows(a, b, c, stride):
@@ -429,7 +667,6 @@ def reconstruct(d, hint=1242, channels=3):
     tried_deflate = 0
     for a, b, c in candidates(s):
         tried_deflate += 1
-        # Retain fast filter-0 path when hint matches an unfiltered stream.
         if channels in (3, 4) and _good_filter0_rows(a, b, c, hint * channels + 1):
             out, h, valid, unknown = p.render(a, b, hint, channels, c=c)
             return out, dict(
@@ -444,7 +681,6 @@ def reconstruct(d, hint=1242, channels=3):
         geos = geometry(a, b, c, hint)[:6]
         top_g = geos[0][0] if geos else 0.0
         for g, w, ch, h in geos:
-            # Reject half-height / double-stride aliases (e.g., 2*step - 4k landing on zero Alpha residuals).
             if g < top_g * 0.72:
                 continue
             if best_diag is None:
@@ -455,22 +691,33 @@ def reconstruct(d, hint=1242, channels=3):
             except Exception:
                 continue
             if r is not None:
-                img, count, score, opaque, alpha_assumed = r
-                ranked.append((score * g * (1.04 if w in COMMON else 1.0), w, ch, h, img, count, g, opaque, alpha_assumed))
+                img, count, score, opaque, alpha_assumed, single_ch = r
+                ranked.append((score * g * (1.04 if w in COMMON else 1.0), w, ch, h, img, count, g, opaque, alpha_assumed, single_ch))
         if not ranked:
             if best_diag is not None and tried_deflate >= 3:
                 break
             continue
-        _, w, ch, h, img, count, g, opaque, alpha_assumed = max(ranked, key=lambda x: x[0])
+        _, w, ch, h, img, count, g, opaque, alpha_assumed, single_ch = max(ranked, key=lambda x: x[0])
         out = io.BytesIO()
         Image.fromarray(img, 'RGBA').save(out, 'PNG')
-        note = (
-            'Ancho/canales inferidos; canales RGB validados bit-a-bit mediante aritmética de intervalos '
-            '(canal alfa dependiente de LZ77 marcado opaco solo en píxeles RGB exactos).'
-            if alpha_assumed
-            else 'Ancho/canales inferidos; píxeles reconstruidos bit-a-bit mediante aritmética de intervalos '
-            '(incluye contracción exacta de filtro Average); zonas dependientes de datos perdidos son transparentes.'
-        )
+        if single_ch is not None:
+            note = (
+                f'Ancho/canales inferidos; solo el canal {single_ch} se demostró bit-a-bit exacto '
+                f'mediante propagación modular 256-bit (exportado en escala de grises sin inventar otros canales).'
+            )
+            px_class = f'CANAL_UNICO_{single_ch}_BIT_A_BIT_EXACTO_SIN_INVENTAR_OTROS_CANALES'
+        elif alpha_assumed:
+            note = (
+                'Ancho/canales inferidos; canales RGB validados bit-a-bit mediante propagación modular 256-bit '
+                '(canal alfa dependiente de LZ77 marcado opaco solo en píxeles RGB exactos).'
+            )
+            px_class = 'RGB_BIT_A_BIT_EXACTO_DEMOSTRADO_MOD256'
+        else:
+            note = (
+                'Ancho/canales inferidos; píxeles reconstruidos bit-a-bit mediante propagación modular 256-bit '
+                'y cancelación simbólica (incluye contracción exacta Average); zonas inciertas son transparentes.'
+            )
+            px_class = 'PIXELES_OPACOS_BIT_A_BIT_EXACTOS_DEMOSTRADOS_MOD256'
         return out.getvalue(), dict(
             ancho=w,
             filas=h,
@@ -479,6 +726,12 @@ def reconstruct(d, hint=1242, channels=3):
             pixeles_validos=count,
             pixeles_desconocidos=w * h - count,
             alfa_asumido_opaco=alpha_assumed,
+            canal_unico_exacto=single_ch,
+            coeficientes_originales='RESIDUALES_DEFLATE_EXACTOS_VERIFICADOS_3_DICCIONARIOS',
+            parametros_estimados=(
+                ['ancho', 'canales', 'alfa_opaco_en_rgb_exacto'] if alpha_assumed else ['ancho', 'canales']
+            ),
+            pixeles_reconstruidos=px_class,
             nota=note,
         )
     if best_diag is not None:

@@ -179,8 +179,48 @@ class JpegResearchTests(unittest.TestCase):
             p.write_bytes(realistic_gesd(raw))
             res = recover_file(p, o, Settings())
             self.assertEqual(res['estado'], 'NO_RECUPERADO')
-            self.assertEqual(res['diagnostico'], 'JPEG_DHT_OPTIMIZADA_DESCONOCIDA')
+            # Must NEVER emit conclusive DHT attribution from byte statistics alone.
+            self.assertEqual(res['diagnostico'], 'JPEG_ENTROPIA_NO_SINCRONIZADA')
+            self.assertNotIn('JPEG_DHT_OPTIMIZADA_DESCONOCIDA', str(res))
             self.assertFalse(o.exists())
+
+    def test_standard_jpeg_negative_classifier_never_claims_custom_dht(self):
+        # Negative validation across diverse standard-DHT JPEGs (different qualities,
+        # dimensions, subsamplings, and entropy levels: smooth gradient, rich scene, high noise).
+        rng = np.random.default_rng(515)
+        y, x = np.mgrid[:960, :1280]
+        smooth = np.stack([
+            np.clip(80 + 120 * x / 1280.0, 0, 255),
+            np.clip(100 + 80 * y / 960.0, 0, 255),
+            np.clip(140 - 60 * x / 1280.0, 0, 255),
+        ], axis=2).astype(np.uint8)
+        noisy = rng.integers(0, 256, (1024, 1280, 3), dtype=np.uint8)
+        cases = [
+            (rich_scene(1600, 1200, seed=51), 50, 2, 'RGB'),
+            (rich_scene(1280, 960, seed=52), 85, 1, 'RGB'),
+            (rich_scene(1024, 768, seed=53), 95, 0, 'RGB'),
+            (rich_scene(1280, 960, seed=54)[:, :, 0], 80, 0, 'L'),
+            (smooth, 95, 0, 'RGB'),
+            (noisy, 75, 2, 'RGB'),
+        ]
+        for arr, q, sub, mode in cases:
+            buf = io.BytesIO()
+            im = Image.fromarray(arr, mode=mode)
+            save_kw = dict(quality=q, optimize=False)
+            if mode == 'RGB':
+                save_kw['subsampling'] = sub
+            im.save(buf, 'JPEG', **save_kw)
+            raw = buf.getvalue()
+            if len(raw) <= KNOWN_PREFIX + 2048:
+                # Pad prefix synthetically so suffix retains genuine standard JPEG tail
+                sos = raw.index(b'\xff\xda')
+                sl = int.from_bytes(raw[sos + 2:sos + 4], 'big')
+                raw = b'\xff\xd8\xff\xe0\x00' + b'\xaa' * (KNOWN_PREFIX - 5) + raw[sos + 2 + sl:]
+            diag, stats = classify_jpeg_suffix(realistic_gesd(raw))
+            self.assertNotEqual(diag, 'JPEG_DHT_OPTIMIZADA_DESCONOCIDA')
+            self.assertIn(diag, ('JPEG_ENTROPIA_NO_SINCRONIZADA', 'JPEG_SIN_SINCRONIZACION', 'JPEG_SUFIJO_CORTO'))
+            if stats:
+                self.assertTrue(stats.get('causa_no_concluyente', True))
 
     def test_jpeg_random_noise_suffix_rejected(self):
         rng = np.random.default_rng(999)

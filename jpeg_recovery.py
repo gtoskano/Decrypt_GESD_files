@@ -764,6 +764,8 @@ def reconstruct(src, quality=0, profile=None):
                     (std_tables, ((0, 16), (1, 17), (1, 17)), [(2, 2, 2, 3), (2, 1, 1, 3), (1, 2, 3, 3), (1, 1, 0, 3)], 'relleno flexible'),
                     (std_tables, ((0, 16), (1, 17), (1, 17)), [(4, 1, 4, 3), (1, 4, 5, 3)], 'submuestreo 4:1:1/1x4'),
                     (std_tables, ((0, 16), (0, 16), (0, 16)), [(2, 2, 2, 3), (2, 1, 1, 3), (1, 1, 0, 3)], 'tablas Huffman compartidas'),
+                    (std_tables, ((0, 16), (0, 17), (0, 17)), [(2, 2, 2, 3), (2, 1, 1, 3), (1, 1, 0, 3)], 'tabla DC compartida'),
+                    (std_tables, ((0, 16), (1, 16), (1, 16)), [(2, 2, 2, 3), (2, 1, 1, 3), (1, 1, 0, 3)], 'tabla AC compartida'),
                     (std_tables, ((1, 17),), [(1, 1, -1, 1)], 'canal croma único'),
                 ]
                 for fb_tables, fb_ct, fb_layouts, fb_label in fallback_configs:
@@ -884,6 +886,13 @@ def reconstruct(src, quality=0, profile=None):
             metodo_geometria='bordes_IDCT' if width_method == 'idct_edge' else width_method,
             calidad_estimada=est_quality,
             submuestreo=sub_label,
+            coeficientes_originales='AC_Y_DIFERENCIAS_DC_POSTERIORES_AL_PRIMER_MCU',
+            parametros_estimados=(
+                ['ancho', 'alto', 'dc_inicial', 'tablas_referencia']
+                if profile
+                else ['ancho', 'alto', 'submuestreo', 'cuantizacion', 'dc_inicial']
+            ),
+            pixeles_reconstruidos='DERIVADOS_DE_COEFICIENTES_ORIGINALES_Y_PARAMETROS_ESTIMADOS',
             perfil=('JPEG con referencia' if profile else ('JPEG escala de grises' if comps == 1 else 'JPEG estándar')) + extra_note,
             nota=(
                 'Tablas de referencia, geometría y DC estimados; coeficientes AC y diferencias DC posteriores originales.'

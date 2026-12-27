@@ -579,6 +579,9 @@ def reconstruct_progressive_ac(src):
                 bandas_ac_originales=band_desc,
                 escaneos_refinados=refined_count,
                 capa_original='AC_DCT_EXACTO_SIN_DC',
+                coeficientes_originales=f'AC_DCT_PROGRESIVO_EXACTO ({comp_label}: {band_desc})',
+                parametros_estimados=['rejilla_bloques', 'cuantizacion_base', 'escala_contraste', 'dc_fijado_en_cero'],
+                pixeles_reconstruidos='RENDERIZADO_PASA_ALTOS_AC_SOLAMENTE_SIN_DC_REAL',
                 dc_inventado=False,
                 perfil='JPEG progresivo (banda AC original sin DC)',
                 nota=(
@@ -594,14 +597,17 @@ def reconstruct_progressive_ac(src):
 
 
 def classify_jpeg_suffix(src):
-    """Statistical bitstream forensics for un-synchronizable JPEG suffixes.
+    """Evidence-grounded bitstream forensics for un-synchronizable JPEG suffixes.
 
-    Distinguishes:
-    - JPEG_PROGRESIVO_SOLO_REFINAMIENTO: internal progressive SOS markers with only Ah>0
-    - JPEG_DHT_OPTIMIZADA_DESCONOCIDA: genuine JPEG entropy (0xFF 0x00 stuffing present,
-      Bit1% typically 47-50.5%) that cannot sync with standard Annex K tables -> strong
-      indicator of per-image optimized Huffman coding (optimize=True) or single-scan tail
-    - JPEG_SIN_ENTROPIA_VALIDA: near-zero stuffing and ~8.0 bit entropy -> encrypted/random
+    Never makes conclusive claims about unobserved DHT headers from byte statistics alone.
+    Distinguishes only directly observable structural or statistical regimes:
+    - JPEG_PROGRESIVO_SOLO_REFINAMIENTO: intact internal SOS markers parsed with Ah>0 and zero Ah=0
+    - JPEG_SIN_ENTROPIA_VALIDA: near-zero 0xFF 0x00 stuffing and high unstuffed marker noise
+      consistent with random/encrypted bytes rather than JPEG entropy coding
+    - JPEG_ENTROPIA_NO_SINCRONIZADA: genuine byte-stuffed JPEG entropy observed, but
+      synchronization failed (could be optimized/custom DHT, progressive final scan without SOS,
+      non-standard scan layout, or unrecovered geometry — NOT conclusive proof of custom DHT)
+    - JPEG_SIN_SINCRONIZACION: short or statistically ambiguous suffix
     """
     payload = src[:-FOOTER]
     try:
@@ -641,10 +647,16 @@ def classify_jpeg_suffix(src):
         porcentaje_bits_1=bit1_pct,
         entropia_bytes=entropy_b,
         marcadores_internos=n_markers,
+        causa_no_concluyente=True,
     )
-    # Uniform random/encrypted bytes have ~3.9 unstuffed 0xFF XX per KB and ~0.015 FF00/KB!
-    if (ff00_per_kb < 0.25 and len(raw_tail) >= 4096) or (n_markers > len(raw_tail) / 1024.0 and len(span) < len(raw_tail) * 0.2):
+    # Uniform random/encrypted bytes have ~3.9 unstuffed 0xFF XX per KB and ~0.015 FF00/KB,
+    # whereas smooth low-entropy JPEGs can have low FF00/KB but ZERO unstuffed markers.
+    markers_per_kb = n_markers / max(len(raw_tail) / 1024.0, 1e-6)
+    if (
+        (ff00_per_kb < 0.25 and markers_per_kb >= 0.8 and len(raw_tail) >= 4096)
+        or (markers_per_kb > 1.5 and len(span) < len(raw_tail) * 0.25)
+    ):
         return 'JPEG_SIN_ENTROPIA_VALIDA', stats
-    if ff00_per_kb >= 0.8:
-        return 'JPEG_DHT_OPTIMIZADA_DESCONOCIDA', stats
+    if (ff00_per_kb >= 0.5 or markers_per_kb < 0.15) and len(span) >= 512:
+        return 'JPEG_ENTROPIA_NO_SINCRONIZADA', stats
     return 'JPEG_SIN_SINCRONIZACION', stats
