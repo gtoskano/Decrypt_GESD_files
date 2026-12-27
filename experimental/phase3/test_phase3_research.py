@@ -80,7 +80,7 @@ class ReverseDeflatePhase3Tests(unittest.TestCase):
         neg_fix = self.eng.solve(surv, b_end, *fixed_rfc1951_lengths(), require_eob_match=True)
         self.assertEqual(neg_fix['max_tokens'], 0)
 
-        # Negative control 2: Independent photo dynamic table MUST fail PNG filter gate even if syntax chains!
+        # Negative control 2a: Independent photo dynamic table must not pass (either 0 tokens or fails gate)
         bp = io.BytesIO()
         Image.fromarray(_generate_diverse_scene(720, 960, seed=801)).save(bp, 'PNG', compress_level=6)
         neg_blk = parse_all_deflate_blocks(_extract_raw_deflate(bp.getvalue()))[-2]
@@ -89,18 +89,30 @@ class ReverseDeflatePhase3Tests(unittest.TestCase):
             an, bn, cn, k1n, _ = self.eng.replay_and_inflate_with_final(
                 surv, b_end, neg_r['best_start_bit'], neg_blk['lit_lens'], neg_blk['dist_lens']
             )
-            gate_neg = verify_replayed_png_filters(an, bn, cn, 720 * 3 + 1, k1n)
-            self.assertFalse(gate_neg['passed'])
-            self.assertGreater(gate_neg['invalid_filters'], 0)
+            self.assertFalse(verify_replayed_png_filters(an, bn, cn, 720 * 3 + 1, k1n)['passed'])
+
+        # Negative control 2b (guaranteed non-vacuous!): rotate literal bit-lengths 0..255 by 128
+        # so the Kraft sum and EOB code stay 100% valid (max_tokens > 100 guaranteed!), while
+        # short codes shift to 105..152 so filter bytes decode >4 and PNG filter gate MUST reject!
+        bad_lit = list(b_prev['lit_lens'][128:256]) + list(b_prev['lit_lens'][:128]) + list(b_prev['lit_lens'][256:])
+        neg_nv = self.eng.solve(surv, b_end, bad_lit, b_prev['dist_lens'], require_eob_match=True)
+        self.assertGreater(neg_nv['max_tokens'], 100)
+        an, bn, cn, k1n, _ = self.eng.replay_and_inflate_with_final(
+            surv, b_end, neg_nv['best_start_bit'], bad_lit, b_prev['dist_lens']
+        )
+        gate_neg = verify_replayed_png_filters(an, bn, cn, 720 * 3 + 1, k1n)
+        self.assertFalse(gate_neg['passed'])
+        self.assertGreater(gate_neg['invalid_filters'], 0)
 
     def test_non_byte_aligned_stored_block_detection_and_window_deps(self):
         # Craft a valid stream containing a BTYPE=0 stored block starting at bit=3 (non-byte-aligned!)
-        # followed by a BFINAL=1 compressed block.
+        # followed by a BFINAL=1 compressed block from a single compressor instance.
         payload_lit = b'ABCDEFGHIJKLMNOP' * 10
         ln = len(payload_lit)
         # Byte 0: low 3 bits = garbage from prior block (0b101), bits 3..5 = BFINAL=0,BTYPE=00 (0b000), bits 6..7 = 0
         stored = bytes([0b00000101]) + ln.to_bytes(2, 'little') + (ln ^ 0xFFFF).to_bytes(2, 'little') + payload_lit
-        final_blk = zlib.compressobj(6, zlib.DEFLATED, -15).compress(b'Z' * 128) + zlib.compressobj(6, zlib.DEFLATED, -15).flush()
+        comp = zlib.compressobj(6, zlib.DEFLATED, -15)
+        final_blk = comp.compress(b'Z' * 128) + comp.flush()
         stream = stored + final_blk
         diag = scan_preceding_blocks_anchored(stream, len(stored), 0)
         self.assertTrue(any(h['start_bit'] == 3 and h['length'] == ln for h in diag['stored_blocks_ending_at_anchor']))
