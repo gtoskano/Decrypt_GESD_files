@@ -25,6 +25,7 @@ from aac_multiframe import reconstruct as grouped_audio, grouped_gaps
 from backup_search import BackupIndex
 from gesd_inspect import format_matches_extension, inspect_file, sha256_file
 from jpeg_profiles import load_profiles
+from jpeg_progressive import classify_jpeg_suffix, reconstruct_progressive_ac
 from jpeg_recovery import reconstruct as native_jpeg
 from jpeg_restart import reconstruct as restart_jpeg
 from png_general import reconstruct as native_png
@@ -86,6 +87,12 @@ def digest(d):
 def _classify_diagnostic(msg, key_type=''):
     if 'JPEG_PROGRESIVO_SOF2' in msg:
         return 'JPEG_PROGRESIVO_SOF2'
+    if 'JPEG_PROGRESIVO_SOLO_REFINAMIENTO' in msg:
+        return 'JPEG_PROGRESIVO_SOLO_REFINAMIENTO'
+    if 'JPEG_DHT_OPTIMIZADA_DESCONOCIDA' in msg:
+        return 'JPEG_DHT_OPTIMIZADA_DESCONOCIDA'
+    if 'JPEG_SIN_ENTROPIA_VALIDA' in msg:
+        return 'JPEG_SIN_ENTROPIA_VALIDA'
     if 'PNG_DEPENDENCIA_LZ77' in msg:
         return 'PNG_DEPENDENCIA_LZ77'
     if 'PNG_DEPENDENCIA_VERTICAL' in msg:
@@ -112,24 +119,37 @@ def recover_jpeg(d, out, settings):
         img, meta = native_jpeg(d, settings.jpeg_quality)
     except png.RecoveryError as initial:
         if 'JPEG_PROGRESIVO_SOF2' in str(initial):
-            raise
-        try:
-            img, meta = restart_jpeg(d, settings.jpeg_quality)
-        except png.RecoveryError as restart:
-            for ref in load_profiles(settings.reference_dir):
-                try:
-                    img, meta = native_jpeg(d, settings.jpeg_quality, ref)
-                    break
-                except png.RecoveryError:
+            try:
+                img, meta = reconstruct_progressive_ac(d)
+            except png.RecoveryError as prog_err:
+                raise png.RecoveryError(f'{initial} {prog_err}') from initial
+        else:
+            try:
+                img, meta = restart_jpeg(d, settings.jpeg_quality)
+            except png.RecoveryError as restart:
+                for ref in load_profiles(settings.reference_dir):
                     try:
-                        img, meta = restart_jpeg(d, settings.jpeg_quality, ref)
+                        img, meta = native_jpeg(d, settings.jpeg_quality, ref)
                         break
                     except png.RecoveryError:
-                        continue
-            else:
-                raise png.RecoveryError(
-                    f'{initial} Reinicios: {restart} Una referencia JPEG compatible puede ayudar si faltan tablas DHT/DQT.'
-                ) from initial
+                        try:
+                            img, meta = restart_jpeg(d, settings.jpeg_quality, ref)
+                            break
+                        except png.RecoveryError:
+                            continue
+                else:
+                    diag_code, bstats = classify_jpeg_suffix(d)
+                    stat_txt = (
+                        f' [{diag_code}: FF00/KB={bstats.get("ff00_por_kb")}, '
+                        f'bits1={bstats.get("porcentaje_bits_1")}%, '
+                        f'H={bstats.get("entropia_bytes")}]'
+                        if bstats and 'ff00_por_kb' in bstats
+                        else (f' [{diag_code}]' if diag_code else '')
+                    )
+                    raise png.RecoveryError(
+                        f'{initial} Reinicios: {restart}{stat_txt} '
+                        f'Una referencia JPEG con tablas DHT idénticas puede ayudar si faltan tablas.'
+                    ) from initial
     with out.open('xb') as f:
         f.write(img)
     return meta

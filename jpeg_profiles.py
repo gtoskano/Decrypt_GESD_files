@@ -58,7 +58,7 @@ def profile(data):
             break
         seg = b'\xff' + bytes([marker]) + data[i:i + length]
         part = data[i + 2:i + length]
-        if marker == 0xc0:
+        if marker in (0xc0, 0xc1):
             if len(part) < 6 or part[0] != 8:
                 break
             nf = part[5]
@@ -73,7 +73,7 @@ def profile(data):
                 if (sx, sy) != (1, 1):
                     break
             else:
-                if not 1 <= sx <= 2 or not 1 <= sy <= 2 or any(z[1] != 0x11 for z in comp[1:]):
+                if (sx, sy) not in ((1, 1), (2, 1), (1, 2), (2, 2), (4, 1), (1, 4)) or any(z[1] != 0x11 for z in comp[1:]):
                     break
             frame = (w, h, comp, sx, sy, nf)
             sof_pos = len(hdr) + 4
@@ -148,9 +148,9 @@ def profile(data):
                 components=nf,
                 comp_tables=tuple(comp_tables),
             )
-        elif marker in (0xc1, 0xc2, 0xc3, 0xc5, 0xc6, 0xc7, 0xc9, 0xca, 0xcb, 0xcd, 0xce, 0xcf):
+        elif marker in (0xc2, 0xc3, 0xc5, 0xc6, 0xc7, 0xc9, 0xca, 0xcb, 0xcd, 0xce, 0xcf):
             break
-        if marker in (0xc0, 0xc4, 0xdb):
+        if marker in (0xc0, 0xc1, 0xc4, 0xdb):
             hdr.extend(seg)
         i += length
     raise RecoveryError('Referencia JPEG no es baseline intercalada compatible.')
