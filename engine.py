@@ -22,6 +22,7 @@ from avc_reference import (
     _collect_references,
 )
 from aac_multiframe import reconstruct as grouped_audio, grouped_gaps
+from advanced_recovery import reconstruct_jpeg_advanced, reconstruct_png_advanced
 from backup_search import BackupIndex
 from gesd_inspect import format_matches_extension, inspect_file, sha256_file
 from jpeg_profiles import load_profiles
@@ -32,7 +33,7 @@ from png_general import reconstruct as native_png
 from video_recovery import indexed_mp4, recover_m4a, recover_mp4, extract_audio_config_from_moov
 
 EXTENSIONS = ('.png.gesd', '.jpg.gesd', '.jpeg.gesd', '.m4a.gesd', '.mp4.gesd')
-VERSION = '0.5.2-test-mitigated'
+VERSION = '0.6.0-beta'
 
 
 @dataclass
@@ -46,6 +47,8 @@ class Settings:
     reference_dir: str = ''
     untrunc: str = ''
     backup_dir: str = ''
+    advanced_mode: bool = False
+    save_experimental_candidates: bool = True
 
 
 def nearby(names):
@@ -227,13 +230,56 @@ def _recover_staged(p, out, settings, backups=None):
                 )
 
         d = p.read_bytes()
+        result['modo_avanzado'] = bool(settings.advanced_mode)
         status = 'RECUPERACION_PARCIAL'
         if ext == 'png':
-            recovered, meta = native_png(d, settings.width, settings.channels)
-            with actual_out.open('xb') as f:
-                f.write(recovered)
+            try:
+                recovered, meta = native_png(d, settings.width, settings.channels)
+                with actual_out.open('xb') as f:
+                    f.write(recovered)
+                meta.setdefault('categoria_resultado', 'recuperacion_parcial_validada')
+            except png.RecoveryError as png_err:
+                if not settings.advanced_mode:
+                    raise
+                adv_status, adv_img, adv_meta = reconstruct_png_advanced(d, settings)
+                if adv_status == 'RECUPERACION_PARCIAL' and adv_img is not None:
+                    with actual_out.open('xb') as f:
+                        f.write(adv_img)
+                    meta = adv_meta
+                elif adv_status == 'CANDIDATO_EXPERIMENTAL' and adv_img is not None:
+                    actual_out = actual_out.with_name(
+                        actual_out.stem.replace('_RECUPERACION_PARCIAL', '') + '_CANDIDATO_NO_VALIDADO.png'
+                    )
+                    with actual_out.open('xb') as f:
+                        f.write(adv_img)
+                    status = 'CANDIDATO_EXPERIMENTAL'
+                    meta = adv_meta
+                else:
+                    result['diagnostico_avanzado'] = adv_meta
+                    raise png.RecoveryError(f'{png_err} Modo avanzado: {adv_meta.get("motivo_avanzado", "")}') from png_err
         elif ext in ('jpg', 'jpeg'):
-            meta = recover_jpeg(d, actual_out, settings)
+            try:
+                meta = recover_jpeg(d, actual_out, settings)
+                meta.setdefault('categoria_resultado', 'recuperacion_parcial_validada')
+            except png.RecoveryError as jpg_err:
+                if not settings.advanced_mode:
+                    raise
+                adv_status, adv_img, adv_meta = reconstruct_jpeg_advanced(d, settings)
+                if adv_status == 'RECUPERACION_PARCIAL' and adv_img is not None:
+                    with actual_out.open('xb') as f:
+                        f.write(adv_img)
+                    meta = adv_meta
+                elif adv_status == 'CANDIDATO_EXPERIMENTAL' and adv_img is not None:
+                    actual_out = actual_out.with_name(
+                        actual_out.stem.replace('_RECUPERACION_PARCIAL', '') + '_CANDIDATO_NO_VALIDADO.jpg'
+                    )
+                    with actual_out.open('xb') as f:
+                        f.write(adv_img)
+                    status = 'CANDIDATO_EXPERIMENTAL'
+                    meta = adv_meta
+                else:
+                    result['diagnostico_avanzado'] = adv_meta
+                    raise png.RecoveryError(f'{jpg_err} Modo avanzado: {adv_meta.get("motivo_avanzado", "")}') from jpg_err
         else:
             ffmpeg = settings.ffmpeg or nearby(('ffmpeg.exe', 'ffmpeg')) or shutil.which('ffmpeg')
             if not ffmpeg:
@@ -314,7 +360,7 @@ def _recover_staged(p, out, settings, backups=None):
         if diag:
             result['diagnostico'] = diag
         # Clean up any partial file if validation failed before completion.
-        if result['estado'] not in ('RECUPERACION_PARCIAL', 'RECUPERACION_PARCIAL_SOLO_AUDIO'):
+        if result['estado'] not in ('RECUPERACION_PARCIAL', 'RECUPERACION_PARCIAL_SOLO_AUDIO', 'CANDIDATO_EXPERIMENTAL'):
             for candidate in (actual_out, out):
                 if candidate.exists():
                     try:
@@ -324,26 +370,44 @@ def _recover_staged(p, out, settings, backups=None):
     return result
 
 
-SUCCESS_STATES = ('RECUPERACION_PARCIAL','RECUPERACION_PARCIAL_SOLO_AUDIO','RESPALDO_COINCIDENTE')
+SUCCESS_STATES = ('RECUPERACION_PARCIAL', 'RECUPERACION_PARCIAL_SOLO_AUDIO', 'RESPALDO_COINCIDENTE')
+PUBLISHABLE_STATES = SUCCESS_STATES + ('CANDIDATO_EXPERIMENTAL',)
+
 
 def recover_file(p, out, settings, backups=None):
     p, out = Path(p), Path(out)
-    result = {'archivo':p.name,'estado':'NO_RECUPERADO'}
+    result = {'archivo': p.name, 'estado': 'NO_RECUPERADO'}
     if not out.parent.is_dir():
-        return dict(result,motivo='Carpeta de destino inexistente.')
+        return dict(result, motivo='Carpeta de destino inexistente.')
     if out.exists() or out.is_symlink():
-        return dict(result,motivo='Destino ya existe; no se modifica.')
+        return dict(result, motivo='Destino ya existe; no se modifica.')
     try:
         with TemporaryDirectory(prefix='.olimpo_stage_', dir=out.parent) as stage:
-            r = _recover_staged(p, Path(stage)/out.name, settings, backups)
+            r = _recover_staged(p, Path(stage) / out.name, settings, backups)
             r['origen'] = str(p.resolve())
-            if r['estado'] not in SUCCESS_STATES:
+            if r['estado'] not in PUBLISHABLE_STATES:
+                r.setdefault('categoria_resultado', 'clave_requerida' if r['estado'] == 'CLAVE_REQUERIDA' else 'diagnostico')
                 return r
-            name = r.get('salida','')
+            name = r.get('salida', '')
             if Path(name).name != name:
                 raise png.RecoveryError('Nombre de salida inválido.')
-            staged = Path(stage)/name
-            published = out.parent/name
+            staged = Path(stage) / name
+            if r['estado'] == 'CANDIDATO_EXPERIMENTAL':
+                cand_dir = out.parent / 'candidatos_experimentales'
+                cand_dir.mkdir(exist_ok=True)
+                published = cand_dir / name
+                if published.exists():
+                    published = cand_dir / (Path(name).stem + '_' + uuid4().hex[:8] + Path(name).suffix)
+                r['salida'] = f'candidatos_experimentales/{published.name}'
+                r['ruta_salida'] = str(published)
+                r.setdefault('categoria_resultado', 'candidato_experimental_no_validado')
+            else:
+                published = out.parent / name
+                r['ruta_salida'] = str(published)
+                r.setdefault(
+                    'categoria_resultado',
+                    'respaldo_coincidente' if r['estado'] == 'RESPALDO_COINCIDENTE' else 'recuperacion_parcial_validada',
+                )
             if not staged.is_file() or staged.is_symlink():
                 raise png.RecoveryError('No se produjo salida validada.')
             # Same-volume hard-link publishes the complete validated file
@@ -360,13 +424,13 @@ def recover_file(p, out, settings, backups=None):
                 try:
                     with staged.open('rb') as src, published.open('xb') as dst:
                         identity = os.fstat(dst.fileno())
-                        shutil.copyfileobj(src,dst,1024*1024)
+                        shutil.copyfileobj(src, dst, 1024 * 1024)
                     if sha256_file(published) != r['sha256_salida']:
                         raise png.RecoveryError('La salida no coincide con la copia validada.')
                 except BaseException:
                     if identity is not None:
                         try:
-                            if not published.is_symlink() and os.path.samestat(identity,published.stat()):
+                            if not published.is_symlink() and os.path.samestat(identity, published.stat()):
                                 published.unlink()
                         except OSError:
                             pass
@@ -468,6 +532,14 @@ def _atomic_write_text(path, content, encoding='utf-8'):
     os.replace(tmp, path)
 
 
+def _csv_safe_value(v):
+    if isinstance(v, (dict, list)):
+        v = json.dumps(v, ensure_ascii=False, separators=(',', ':'))
+    if isinstance(v, str) and v.startswith(('=', '+', '-', '@', '\t', '\r')):
+        return "'" + v
+    return v
+
+
 def write_report(run_dir, results, total):
     run_dir = Path(run_dir)
     fields = list(dict.fromkeys(k for r in results for k in r)) or ['archivo', 'estado']
@@ -477,15 +549,20 @@ def write_report(run_dir, results, total):
         w.writeheader()
         # Prevent CSV formula injection when opened in spreadsheet apps.
         for r in results:
-            w.writerow({
-                k: "'" + v if isinstance(v, str) and v.startswith(('=', '+', '-', '@', '\t', '\r')) else v
-                for k, v in r.items()
-            })
+            w.writerow({k: _csv_safe_value(v) for k, v in r.items()})
     os.replace(csv_tmp, run_dir / 'resultados.csv')
+    resumen = dict(
+        parciales_validadas=sum(r.get('estado') in ('RECUPERACION_PARCIAL', 'RECUPERACION_PARCIAL_SOLO_AUDIO') for r in results),
+        candidatos_experimentales_no_validados=sum(r.get('estado') == 'CANDIDATO_EXPERIMENTAL' for r in results),
+        respaldos_coincidentes=sum(r.get('estado') == 'RESPALDO_COINCIDENTE' for r in results),
+        clave_requerida=sum(r.get('estado') == 'CLAVE_REQUERIDA' for r in results),
+        no_recuperados=sum(r.get('estado') == 'NO_RECUPERADO' for r in results),
+    )
     payload = json.dumps(
-        dict(version=VERSION, solicitados=total, procesados=len(results), resultados=results),
+        dict(version=VERSION, solicitados=total, procesados=len(results), resumen=resumen, resultados=results),
         ensure_ascii=False,
         indent=2,
     )
     _atomic_write_text(run_dir / 'resultados.json', payload, encoding='utf-8')
+
 

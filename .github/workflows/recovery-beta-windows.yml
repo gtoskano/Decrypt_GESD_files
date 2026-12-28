@@ -1,0 +1,299 @@
+name: Windows x64 Beta Build, Tests & Security Audit
+
+on:
+  push:
+    branches: [antigravity/recovery-beta]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  audit:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Audit all pinned Windows build dependencies
+        run: |
+          set -euo pipefail
+          python3 -m venv "$RUNNER_TEMP/pip-audit-venv"
+          "$RUNNER_TEMP/pip-audit-venv/bin/python" -m pip install -q pip-audit
+          code=0
+          "$RUNNER_TEMP/pip-audit-venv/bin/python" -m pip_audit --no-deps --disable-pip --format json --output dependency-audit.json -r requirements-build-windows.txt || code=$?
+          if [ "$code" -gt 1 ]; then exit "$code"; fi
+          python3 scripts/check_candidate_audit.py dependency-audit.json
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: beta-dependency-audit
+          path: dependency-audit.json
+          retention-days: 30
+
+  windows:
+    needs: audit
+    runs-on: windows-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+    outputs:
+      exe_hash: ${{ steps.digest.outputs.exe_hash }}
+      zip_hash: ${{ steps.digest.outputs.zip_hash }}
+      eoi_dll_hash: ${{ steps.digest.outputs.eoi_dll_hash }}
+      deflate_dll_hash: ${{ steps.digest.outputs.deflate_dll_hash }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
+        with:
+          python-version: '3.12'
+      - name: Install pinned wheel distributions and FFmpeg for tests
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          python -m pip install --no-deps --only-binary=:all: --report dependency-install.json -r requirements-build-windows.txt
+          if ($LASTEXITCODE -ne 0) { throw 'Wheel install failed' }
+          python -m pip check
+          if ($LASTEXITCODE -ne 0) { throw 'Dependency consistency failed' }
+          choco install ffmpeg -y --no-progress
+          if ($LASTEXITCODE -ne 0) { throw 'FFmpeg install failed' }
+          "C:\ProgramData\chocolatey\bin" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+
+      - name: Compile native Windows x64 C++ DLLs (MSVC static CRT /MT)
+        shell: cmd
+        run: |
+          setlocal enabledelayedexpansion
+          for /f "usebackq tokens=*" %%i in (`"%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe" -latest -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath`) do set "VSINSTALL=%%i"
+          if not defined VSINSTALL (
+            echo MSVC installation not found
+            exit /b 1
+          )
+          call "!VSINSTALL!\VC\Auxiliary\Build\vcvars64.bat"
+          if errorlevel 1 exit /b 1
+          mkdir native 2>nul
+          cl /nologo /O2 /LD /MT /EHsc experimental\phase3\exact_eoi_dp.cpp /Fe:native\exact_eoi_dp.dll /Fo:native\exact_eoi_dp.obj
+          if errorlevel 1 exit /b 1
+          cl /nologo /O2 /LD /MT /EHsc experimental\phase3\deflate_reverse_dp.cpp /Fe:native\deflate_reverse_dp.dll /Fo:native\deflate_reverse_dp.obj
+          if errorlevel 1 exit /b 1
+          cl /nologo /O2 /LD /MT /EHsc experimental\phase4\deflate_reverse_v4.cpp /Fe:native\deflate_reverse_v4.dll /Fo:native\deflate_reverse_v4.obj
+          if errorlevel 1 exit /b 1
+          del /q native\*.obj native\*.exp native\*.lib 2>nul
+          dir native\*.dll
+
+      - name: Run full Windows x64 test suite (65 engine/integration + 15 Phase 3/4 + GUI self-test)
+        shell: pwsh
+        env:
+          OLIMPO_EOI_LIB: ${{ github.workspace }}\native\exact_eoi_dp.dll
+          OLIMPO_DEFLATE_LIB: ${{ github.workspace }}\native\deflate_reverse_dp.dll
+          OLIMPO_DEFLATE_V4_LIB: ${{ github.workspace }}\native\deflate_reverse_v4.dll
+        run: |
+          $ErrorActionPreference = 'Stop'
+          python -c "from advanced_recovery import native_capabilities; c = native_capabilities(); print(c); assert c['exact_eoi_native'] and c['deflate_v4_native']"
+          if ($LASTEXITCODE -ne 0) { throw 'Native DLL load check failed' }
+          python -m unittest discover -s tests -v
+          if ($LASTEXITCODE -ne 0) { throw 'Core & integration tests failed' }
+          python -m unittest experimental.phase3.test_exact_eoi_dp experimental.phase3.test_phase3_research experimental.phase4.test_phase4 -v
+          if ($LASTEXITCODE -ne 0) { throw 'Phase 3 & 4 unit tests failed' }
+          python app.py --self-test
+          if ($LASTEXITCODE -ne 0) { throw 'Source GUI self-test failed' }
+
+      - name: Build Windows x64 bundle (--onedir) with native DLLs and excluded ImageMath
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          python -m PyInstaller --clean --noconfirm --onedir --windowed --name Olimpo_Recovery `
+            --add-binary "native\exact_eoi_dp.dll;native" `
+            --add-binary "native\deflate_reverse_v4.dll;native" `
+            --hidden-import PIL.Image `
+            --hidden-import PIL.JpegImagePlugin `
+            --hidden-import PIL.PngImagePlugin `
+            --collect-submodules experimental.phase3 `
+            --collect-submodules experimental.phase4 `
+            --exclude-module PIL.ImageMath `
+            --exclude-module PIL._imagingmath `
+            app.py
+          if ($LASTEXITCODE -ne 0) { throw 'PyInstaller build failed' }
+          python scripts/check_frozen_candidate.py dist\Olimpo_Recovery\Olimpo_Recovery.exe
+          if ($LASTEXITCODE -ne 0) { throw 'Frozen archive security audit failed; do not distribute' }
+
+      - name: Validate frozen Olimpo_Recovery.exe in clean Windows x64 environment
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $exe = Join-Path $PWD 'dist\Olimpo_Recovery\Olimpo_Recovery.exe'
+          $p = Start-Process -FilePath $exe -ArgumentList '--self-test' -PassThru
+          if (-not $p.WaitForExit(120000)) { Stop-Process -Id $p.Id -Force; throw 'Frozen GUI/engine self-test timed out' }
+          if ($p.ExitCode -ne 0) { throw "Frozen self-test failed with exit code $($p.ExitCode)" }
+          Write-Host 'Frozen Olimpo_Recovery.exe --self-test PASSED (ImageMath absent, native DLLs active, GUI & recovery verified).'
+
+      - name: Record hashes, package distribution ZIP, and run Windows Defender check (non-bypassing)
+        id: digest
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $stage = Join-Path $PWD 'release_pkg'
+          New-Item -ItemType Directory -Force -Path $stage | Out-Null
+          Copy-Item -Recurse -Force 'dist\Olimpo_Recovery' (Join-Path $stage 'Olimpo_Recovery')
+          Copy-Item 'dependency-install.json' (Join-Path $stage 'dependency-install.json')
+
+          $exePath = Join-Path $stage 'Olimpo_Recovery\Olimpo_Recovery.exe'
+          $eoiPath = Join-Path $stage 'Olimpo_Recovery\_internal\native\exact_eoi_dp.dll'
+          $defPath = Join-Path $stage 'Olimpo_Recovery\_internal\native\deflate_reverse_v4.dll'
+
+          $exeHash = (Get-FileHash $exePath -Algorithm SHA256).Hash.ToLower()
+          $eoiHash = (Get-FileHash $eoiPath -Algorithm SHA256).Hash.ToLower()
+          $defHash = (Get-FileHash $defPath -Algorithm SHA256).Hash.ToLower()
+
+          # Check Windows Defender status & scan honestly without disabling protection
+          $defReport = @()
+          try {
+            $mpStatus = Get-MpComputerStatus | Select-Object AMServiceEnabled, AntivirusEnabled, RealTimeProtectionEnabled, AntivirusSignatureVersion, EngineVersion
+            $defReport += "Windows Defender status:"
+            $defReport += ($mpStatus | Format-List | Out-String)
+          } catch {
+            $defReport += "Get-MpComputerStatus unavailable: $($_.Exception.Message)"
+          }
+          $mpCmd = Join-Path $env:ProgramFiles 'Windows Defender\MpCmdRun.exe'
+          if (Test-Path $mpCmd) {
+            $scanOut = & $mpCmd -Scan -ScanType 3 -File (Join-Path $stage 'Olimpo_Recovery') 2>&1 | Out-String
+            $scanCode = $LASTEXITCODE
+            $defReport += "MpCmdRun exit code: $scanCode"
+            $defReport += $scanOut
+            if ($scanCode -eq 2) {
+              throw "Windows Defender detected a threat (exit code 2): $scanOut"
+            }
+          } else {
+            $defReport += "MpCmdRun.exe not found on hosted runner."
+          }
+          $defReport -join "`r`n" | Set-Content -Encoding utf8 (Join-Path $stage 'DEFENDER_REPORT.txt')
+
+          @"
+          Olimpo Recovery 0.6.0-beta (Windows x64)
+          ========================================
+          Recuperacion local de sufijos intactos en archivos GESD (PNG, JPG/JPEG, M4A, MP4).
+          NO descifra claves de ransomware ni modifica los archivos originales.
+          NO transmite fotografias ni datos privados a internet.
+
+          Uso:
+          1. Extraiga el paquete ZIP completo manteniendo la carpeta Olimpo_Recovery\ junto a _internal\.
+          2. Ejecute Olimpo_Recovery\Olimpo_Recovery.exe.
+          3. Active o desactive la casilla "Recuperacion avanzada experimental (Fase 3/4)" para
+             comparar resultados con el motor convencional.
+          4. Las recuperaciones parciales validadas se guardan en Olimpo_Recovery_<fecha>\ y los
+             candidatos experimentales no validados en candidatos_experimentales\.
+
+          Nota de seguridad y transparencia:
+          - Compilado en GitHub Actions desde el commit $env:GITHUB_SHA.
+          - Pillow 13.0.0 mantiene el aviso upstream CVE-2026-137940 (ImageMath); los modulos
+            PIL.ImageMath y PIL._imagingmath han sido excluidos explicitamente y verificados
+            ausentes en el paquete y en tiempo de ejecucion.
+          - El ejecutable no posee firma Authenticode comercial; no desactive antivirus ni eluda
+            advertencias de seguridad. Pruebe siempre sobre copias de sus archivos.
+          "@ | Set-Content -Encoding utf8 (Join-Path $stage 'READ_ME_FIRST.txt')
+
+          @(
+            "$exeHash  Olimpo_Recovery/Olimpo_Recovery.exe"
+            "$eoiHash  Olimpo_Recovery/_internal/native/exact_eoi_dp.dll"
+            "$defHash  Olimpo_Recovery/_internal/native/deflate_reverse_v4.dll"
+          ) | Set-Content -Encoding ascii (Join-Path $stage 'SHA256SUMS.txt')
+
+          $zipPath = Join-Path $PWD 'dist\Olimpo_Recovery_Windows_x64_0.6.0-beta.zip'
+          Compress-Archive -Path (Join-Path $stage '*') -DestinationPath $zipPath -Force
+          $zipHash = (Get-FileHash $zipPath -Algorithm SHA256).Hash.ToLower()
+
+          "exe_hash=$exeHash" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          "zip_hash=$zipHash" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          "eoi_dll_hash=$eoiHash" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          "deflate_dll_hash=$defHash" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+
+          Write-Host "EXE SHA-256: $exeHash"
+          Write-Host "EOI DLL SHA-256: $eoiHash"
+          Write-Host "DEFLATE DLL SHA-256: $defHash"
+          Write-Host "ZIP SHA-256: $zipHash"
+          Get-AuthenticodeSignature -FilePath $exePath | Select-Object Status,StatusMessage | Format-List
+
+      - name: Attest exact executable and ZIP build provenance
+        uses: actions/attest-build-provenance@0f67c3f4856b2e3261c31976d6725780e5e4c373
+        with:
+          subject-path: |
+            release_pkg/Olimpo_Recovery/Olimpo_Recovery.exe
+            dist/Olimpo_Recovery_Windows_x64_0.6.0-beta.zip
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: beta-pending-clamav
+          path: |
+            dist/Olimpo_Recovery_Windows_x64_0.6.0-beta.zip
+            release_pkg/Olimpo_Recovery/Olimpo_Recovery.exe
+            release_pkg/SHA256SUMS.txt
+            release_pkg/DEFENDER_REPORT.txt
+            release_pkg/READ_ME_FIRST.txt
+            release_pkg/dependency-install.json
+          if-no-files-found: error
+          retention-days: 5
+
+  scan:
+    needs: windows
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - name: Install and update ClamAV
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y clamav clamav-freshclam unzip
+          sudo install -d -m 755 -o clamav -g clamav /tmp/olimpo-clam-db
+          sudo freshclam --config-file=/etc/clamav/freshclam.conf --datadir=/tmp/olimpo-clam-db --log=/tmp/olimpo-clam-db/freshclam.log --stdout
+          clamscan --database=/tmp/olimpo-clam-db --version
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: beta-pending-clamav
+          path: candidate
+      - name: Verify hashes, GitHub provenance attestations, and scan full bundle + ZIP with ClamAV
+        shell: bash
+        env:
+          EXPECTED_EXE_HASH: ${{ needs.windows.outputs.exe_hash }}
+          EXPECTED_ZIP_HASH: ${{ needs.windows.outputs.zip_hash }}
+          EXPECTED_EOI_HASH: ${{ needs.windows.outputs.eoi_dll_hash }}
+          EXPECTED_DEF_HASH: ${{ needs.windows.outputs.deflate_dll_hash }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          cd candidate
+          printf '%s  Olimpo_Recovery.exe\n' "$EXPECTED_EXE_HASH" | sha256sum -c -
+          printf '%s  Olimpo_Recovery_Windows_x64_0.6.0-beta.zip\n' "$EXPECTED_ZIP_HASH" | sha256sum -c -
+          gh attestation verify Olimpo_Recovery.exe --repo "$GITHUB_REPOSITORY"
+          gh attestation verify Olimpo_Recovery_Windows_x64_0.6.0-beta.zip --repo "$GITHUB_REPOSITORY"
+
+          mkdir -p extracted
+          unzip -q Olimpo_Recovery_Windows_x64_0.6.0-beta.zip -d extracted
+          (cd extracted && sha256sum -c SHA256SUMS.txt)
+
+          clamscan -r --database=/tmp/olimpo-clam-db --max-filesize=150M --max-scansize=500M --alert-exceeds-max=yes \
+            Olimpo_Recovery_Windows_x64_0.6.0-beta.zip extracted/Olimpo_Recovery | tee CLAMAV_REPORT.txt
+
+          cat > FINAL_SHA256SUMS.txt <<EOF
+          ${EXPECTED_ZIP_HASH}  Olimpo_Recovery_Windows_x64_0.6.0-beta.zip
+          ${EXPECTED_EXE_HASH}  Olimpo_Recovery/Olimpo_Recovery.exe
+          ${EXPECTED_EOI_HASH}  Olimpo_Recovery/_internal/native/exact_eoi_dp.dll
+          ${EXPECTED_DEF_HASH}  Olimpo_Recovery/_internal/native/deflate_reverse_v4.dll
+          EOF
+          cat FINAL_SHA256SUMS.txt
+          cat DEFENDER_REPORT.txt
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: Olimpo-Recovery-Windows-x64-0.6.0-beta
+          path: |
+            candidate/Olimpo_Recovery_Windows_x64_0.6.0-beta.zip
+            candidate/FINAL_SHA256SUMS.txt
+            candidate/CLAMAV_REPORT.txt
+            candidate/DEFENDER_REPORT.txt
+            candidate/READ_ME_FIRST.txt
+            candidate/dependency-install.json
+          if-no-files-found: error
+          retention-days: 30
