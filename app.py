@@ -23,7 +23,7 @@ MUTED_FG = '#4e6378'
 class App(tk.Tk):
     def __init__(self):
         super().__init__()
-        self.title('Olimpo Recovery • GESD (Beta)')
+        self.title('Olimpo Recovery • GESD (0.6.1 RC)')
         self.geometry('1040x680')
         self.minsize(820, 480)
         self.configure(bg=BG)
@@ -42,6 +42,7 @@ class App(tk.Tk):
         self.faad = tk.StringVar()
         self.untrunc = tk.StringVar()
         self.max_mib = tk.StringVar(value='256')
+        self.max_advanced_seconds = tk.StringVar(value='45')
         self.reference_dir = tk.StringVar()
         self.backup_dir = tk.StringVar()
         self.source_roots = set()
@@ -123,7 +124,7 @@ class App(tk.Tk):
         actions.pack(fill='x', pady=(3, 6))
         self.start = ttk.Button(actions, text='▶ RECUPERAR ARCHIVOS', style='Primary.TButton', command=self.begin)
         self.start.pack(side='left', fill='x', expand=True)
-        self.cancel = ttk.Button(actions, text='Cancelar', command=self.stop.set, state='disabled')
+        self.cancel = ttk.Button(actions, text='Cancelar', command=self.request_cancel, state='disabled')
         self.cancel.pack(side='left', padx=6)
         self.open = ttk.Button(actions, text='Abrir resultados', command=self.open_results, state='disabled')
         self.open.pack(side='right')
@@ -282,7 +283,7 @@ class App(tk.Tk):
     def options(self):
         w = tk.Toplevel(self)
         w.title('Opciones y dependencias')
-        w.geometry('840x610')
+        w.geometry('860x640')
         w.transient(self)
         w.grab_set()
         f = ttk.Frame(w, padding=16)
@@ -291,10 +292,11 @@ class App(tk.Tk):
             ('Ancho PNG supuesto', self.width, ''),
             ('Canales PNG (3 o 4)', self.channels, ''),
             ('Calidad JPEG (0=automática, 1–100 manual)', self.quality, ''),
-            ('FFmpeg (ejecutable)', self.ffmpeg, 'file'),
-            ('FAAD2 (DLL, opcional para MP4 con audio)', self.faad, 'file'),
-            ('untrunc (ejecutable externo opcional, MP4)', self.untrunc, 'file'),
-            ('Límite por archivo (MiB)', self.max_mib, ''),
+            ('FFmpeg (ejecutable — requerido para M4A/MP4)', self.ffmpeg, 'file'),
+            ('FAAD2 (DLL — opcional para MP4 con audio AAC)', self.faad, 'file'),
+            ('untrunc (ejecutable externo — opcional para MP4)', self.untrunc, 'file'),
+            ('Límite de tamaño por archivo (MiB, 1–1024)', self.max_mib, ''),
+            ('Límite de tiempo en búsqueda avanzada (s, 1–600)', self.max_advanced_seconds, ''),
             ('Carpeta de JPG/PNG/MP4 sanos de referencia (opcional)', self.reference_dir, 'dir'),
             ('Buscar copias sanas en respaldos/ZIP (opcional)', self.backup_dir, 'dir'),
             ('Reanudar lote previo (carpeta Olimpo_Recovery_*)', self.resume_dir, 'dir'),
@@ -322,17 +324,18 @@ class App(tk.Tk):
         ).grid(row=r_idx + 1, column=0, columnspan=3, sticky='w', pady=(2, 6))
         caps = native_capabilities()
         native_txt = (
-            f"Bibliotecas C++ nativas: ExactEOI={'ACTIVA' if caps['exact_eoi_native'] else 'NO DISPONIBLE'} · "
+            f"Bibliotecas C++ nativas incluidas: ExactEOI={'ACTIVA' if caps['exact_eoi_native'] else 'NO DISPONIBLE'} · "
             f"ReverseDeflateV4={'ACTIVA (C++)' if caps['deflate_v4_native'] else 'Python (paridad exacta)'}."
         )
         ttk.Label(
             f,
             text=(
                 f'{native_txt}\n'
-                'PNG y JPEG están integrados. M4A/MP4 requieren FFmpeg; FAAD2 y untrunc son opcionales y externos. '
+                'Fotografías (PNG y JPG/JPEG): listas desde el primer inicio, sin instalar Python ni configurar bibliotecas.\n'
+                'Audio y video (M4A/MP4): requieren FFmpeg externo (en PATH o seleccionado arriba); FAAD2 y untrunc son opcionales para MP4.\n'
                 'Solo se utilizan datos originales intactos localmente; nunca se transmiten archivos ni se modifican originales.'
             ),
-            wraplength=760,
+            wraplength=780,
         ).grid(row=r_idx + 2, column=0, columnspan=3, sticky='w', pady=8)
         ttk.Button(f, text='Aceptar', command=w.destroy).grid(row=r_idx + 3, column=2)
 
@@ -349,7 +352,13 @@ class App(tk.Tk):
             backup_dir=self.backup_dir.get().strip(),
             advanced_mode=bool(self.advanced_mode.get()),
             save_experimental_candidates=bool(self.save_experimental.get()),
+            max_advanced_seconds=float(self.max_advanced_seconds.get()),
         )
+
+    def request_cancel(self):
+        self.stop.set()
+        self.cancel.configure(state='disabled')
+        self.status.set('Cancelando proceso… deteniendo búsqueda avanzada en curso.')
 
     def begin(self):
         if self.busy:
@@ -367,7 +376,13 @@ class App(tk.Tk):
                 raise ValueError('Carpeta de respaldos inexistente.')
             if s.reference_dir and not Path(s.reference_dir).is_dir():
                 raise ValueError('Carpeta de referencia inexistente.')
-            if not 1 <= s.width <= 10000 or s.channels not in (3, 4) or not 0 <= s.jpeg_quality <= 100 or not 1 <= s.max_mib <= 1024:
+            if (
+                not 1 <= s.width <= 10000
+                or s.channels not in (3, 4)
+                or not 0 <= s.jpeg_quality <= 100
+                or not 1 <= s.max_mib <= 1024
+                or not 1.0 <= s.max_advanced_seconds <= 600.0
+            ):
                 raise ValueError('Opciones inválidas.')
         except ValueError as e:
             messagebox.showerror('Revisa los datos', str(e))
@@ -396,6 +411,7 @@ class App(tk.Tk):
                         self.stop.is_set,
                         resume_dir=resume,
                         source_roots=tuple(self.source_roots),
+                        detail_cb=lambda *a: self.events.put(('detail', a)),
                     ),
                 ))
             except Exception as e:
@@ -407,7 +423,13 @@ class App(tk.Tk):
         try:
             while True:
                 kind, payload = self.events.get_nowait()
-                if kind == 'step':
+                if kind == 'detail':
+                    idx, total, name, stage_msg = payload
+                    self.status.set(f'{idx + 1}/{total}  ·  {name}  ·  {stage_msg}')
+                    iid = str(idx)
+                    if self.tree.exists(iid):
+                        self.tree.item(iid, values=(name, 'Analizando…', stage_msg))
+                elif kind == 'step':
                     i, total, name, r = payload
                     self.progress.configure(value=i)
                     self.status.set(f'{i}/{total}  ·  {name}')
@@ -421,11 +443,12 @@ class App(tk.Tk):
                         }.get(r['estado'], 'No recuperado')
                         iid = str(i - 1)
                         self.row_results[iid] = r
-                        self.tree.item(iid, values=(name, state_label, r.get('salida', r.get('motivo', ''))))
+                        detail_txt = r.get('salida') or r.get('motivo_especifico') or r.get('motivo', '')
+                        self.tree.item(iid, values=(name, state_label, detail_txt))
                         if r.get('estado') in ('RECUPERACION_PARCIAL', 'RESPALDO_COINCIDENTE', 'CANDIDATO_EXPERIMENTAL'):
                             self._show_preview_for_result(r)
                     else:
-                        self.tree.item(str(i), values=(name, 'Analizando…', ''))
+                        self.tree.item(str(i), values=(name, 'Analizando…', 'Iniciando…'))
                 else:
                     self.busy = False
                     self.start.configure(state='normal')

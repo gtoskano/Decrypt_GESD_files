@@ -295,7 +295,8 @@ def decode_one_block_bounded(stream, bit_pos, max_end_bit, max_tokens=200000, ma
 # =============================================================================
 
 def scan_preceding_blocks_v4(stream, final_byte, final_bit, raw_container=None,
-                             max_scan_bytes=65536, max_chain_depth=8):
+                             max_scan_bytes=65536, max_chain_depth=8,
+                             cancel=None, deadline=None, progress_cb=None):
     """Complete RFC 1951 preceding-block scanner anchored to (final_byte, final_bit).
 
     Fixes Phase 3 gap: genuinely enumerates and validates BTYPE=0, BTYPE=1, and BTYPE=2
@@ -303,6 +304,8 @@ def scan_preceding_blocks_v4(stream, final_byte, final_bit, raw_container=None,
     multi-block chains landing cleanly at B_end, and distinguishes casual `b'IDAT'` byte
     patterns from length+CRC+continuity verified PNG IDAT chunks.
     """
+    import time as _time
+
     b_end = final_byte * 8 + final_bit
     lo_byte = max(0, final_byte - max_scan_bytes)
 
@@ -326,8 +329,21 @@ def scan_preceding_blocks_v4(stream, final_byte, final_bit, raw_container=None,
     #    that decode cleanly to an end_bit <= b_end, then find chains reaching `b_end`!
     blocks_by_start = {}
     blocks_ending_at = {}
+    aborted_reason = None
+    hi_byte = final_byte + (1 if final_bit else 0)
+    span_bytes = max(1, hi_byte - lo_byte)
 
-    for b_idx in range(lo_byte, final_byte + (1 if final_bit else 0)):
+    for idx_off, b_idx in enumerate(range(lo_byte, hi_byte)):
+        if (idx_off & 255) == 0:
+            if cancel is not None and cancel():
+                aborted_reason = 'cancelado_por_usuario'
+                break
+            if deadline is not None and _time.monotonic() > deadline:
+                aborted_reason = 'limite_tiempo_excedido'
+                break
+            if progress_cb is not None and (idx_off & 4095) == 0:
+                pct = int(100 * idx_off / span_bytes)
+                progress_cb(f'Avanzado PNG: escaneando bloques precedentes ({pct}%)…')
         for bit in range(8):
             bp = b_idx * 8 + bit
             if bp >= b_end - 3:
@@ -400,6 +416,7 @@ def scan_preceding_blocks_v4(stream, final_byte, final_bit, raw_container=None,
         chains_reaching_anchor=len(chains_to_anchor),
         best_chain_to_anchor=best_chain_summary,
         pre_anchor_tail15=tail15,
+        aborted_reason=aborted_reason,
     )
 
 

@@ -1,4 +1,4 @@
-name: Windows x64 Beta Build, Tests & Security Audit
+name: Windows x64 0.6.1-rc1 Build, Tests, Security Audit & Prerelease
 
 on:
   push:
@@ -27,14 +27,14 @@ jobs:
           python3 scripts/check_candidate_audit.py dependency-audit.json
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: beta-dependency-audit
+          name: rc-dependency-audit
           path: dependency-audit.json
           retention-days: 30
 
   windows:
     needs: audit
     runs-on: windows-latest
-    timeout-minutes: 30
+    timeout-minutes: 35
     permissions:
       contents: read
       id-token: write
@@ -84,7 +84,7 @@ jobs:
           del /q native\*.obj native\*.exp native\*.lib 2>nul
           dir native\*.dll
 
-      - name: Run full Windows x64 test suite (65 engine/integration + 15 Phase 3/4 + GUI self-test)
+      - name: Run full Windows x64 test suite (69 engine/integration/RC + 15 Phase 3/4 + GUI self-test)
         shell: pwsh
         env:
           OLIMPO_EOI_LIB: ${{ github.workspace }}\native\exact_eoi_dp.dll
@@ -95,7 +95,7 @@ jobs:
           python -c "from advanced_recovery import native_capabilities; c = native_capabilities(); print(c); assert c['exact_eoi_native'] and c['deflate_v4_native']"
           if ($LASTEXITCODE -ne 0) { throw 'Native DLL load check failed' }
           python -m unittest discover -s tests -v
-          if ($LASTEXITCODE -ne 0) { throw 'Core & integration tests failed' }
+          if ($LASTEXITCODE -ne 0) { throw 'Core, beta & RC tests failed' }
           python -m unittest experimental.phase3.test_exact_eoi_dp experimental.phase3.test_phase3_research experimental.phase4.test_phase4 -v
           if ($LASTEXITCODE -ne 0) { throw 'Phase 3 & 4 unit tests failed' }
           python app.py --self-test
@@ -130,7 +130,7 @@ jobs:
           if ($p.ExitCode -ne 0) { throw "Frozen self-test failed with exit code $($p.ExitCode)" }
           Write-Host 'Frozen Olimpo_Recovery.exe --self-test PASSED (ImageMath absent, native DLLs active, GUI & recovery verified).'
 
-      - name: Record hashes, package distribution ZIP, and run Windows Defender check (non-bypassing)
+      - name: Record hashes, package portable ZIP, and run Windows Defender scan (non-bypassing)
         id: digest
         shell: pwsh
         run: |
@@ -172,27 +172,32 @@ jobs:
           $defReport -join "`r`n" | Set-Content -Encoding utf8 (Join-Path $stage 'DEFENDER_REPORT.txt')
 
           @"
-          Olimpo Recovery 0.6.0-beta (Windows x64)
-          ========================================
+          Olimpo Recovery 0.6.1-rc1 (Windows x64 Release Candidate)
+          =========================================================
           Recuperacion local de sufijos intactos en archivos GESD (PNG, JPG/JPEG, M4A, MP4).
-          NO descifra claves de ransomware ni modifica los archivos originales.
+          NO descifra claves de ransomware ni modifica ni elimina archivos originales.
           NO transmite fotografias ni datos privados a internet.
 
-          Uso:
+          Uso desde el primer inicio (sin instalar Python ni bibliotecas):
           1. Extraiga el paquete ZIP completo manteniendo la carpeta Olimpo_Recovery\ junto a _internal\.
           2. Ejecute Olimpo_Recovery\Olimpo_Recovery.exe.
-          3. Active o desactive la casilla "Recuperacion avanzada experimental (Fase 3/4)" para
-             comparar resultados con el motor convencional.
-          4. Las recuperaciones parciales validadas se guardan en Olimpo_Recovery_<fecha>\ y los
+          3. Fotografias (PNG, JPG/JPEG): listas directamente con recuperacion avanzada Fase 3/4
+             activada por defecto (incluye bibliotecas C++ nativas exact_eoi_dp.dll y deflate_reverse_v4.dll).
+          4. Audio y video (M4A/MP4): requieren FFmpeg externo (en PATH o seleccionado en "Opciones y
+             dependencias"). FAAD2 y untrunc son opcionales para MP4 avanzados.
+          5. Las recuperaciones parciales validadas se guardan en Olimpo_Recovery_<fecha>\ y los
              candidatos experimentales no validados en candidatos_experimentales\.
+          6. Cada ejecucion genera informes individuales resultados.csv y resultados.json con los
+             motivos especificos de cada fallo.
 
           Nota de seguridad y transparencia:
-          - Compilado en GitHub Actions desde el commit $env:GITHUB_SHA.
-          - Pillow 13.0.0 mantiene el aviso upstream CVE-2026-137940 (ImageMath); los modulos
-            PIL.ImageMath y PIL._imagingmath han sido excluidos explicitamente y verificados
-            ausentes en el paquete y en tiempo de ejecucion.
-          - El ejecutable no posee firma Authenticode comercial; no desactive antivirus ni eluda
-            advertencias de seguridad. Pruebe siempre sobre copias de sus archivos.
+          - Compilado en GitHub Actions desde el commit $env:GITHUB_SHA (rama antigravity/recovery-beta).
+          - Pillow 13.0.0 sigue siendo la ultima version estable publicada en PyPI y mantiene el aviso
+            upstream CVE-2026-137940 (ImageMath); los modulos PIL.ImageMath y PIL._imagingmath han
+            sido excluidos explicitamente y verificados ausentes en el paquete y en tiempo de ejecucion.
+          - El ejecutable cuenta con atestacion de procedencia de GitHub Actions, pero no posee firma
+            Authenticode comercial. No desactive antivirus ni eluda advertencias de seguridad; pruebe
+            siempre sobre copias de sus archivos.
           "@ | Set-Content -Encoding utf8 (Join-Path $stage 'READ_ME_FIRST.txt')
 
           @(
@@ -201,7 +206,7 @@ jobs:
             "$defHash  Olimpo_Recovery/_internal/native/deflate_reverse_v4.dll"
           ) | Set-Content -Encoding ascii (Join-Path $stage 'SHA256SUMS.txt')
 
-          $zipPath = Join-Path $PWD 'dist\Olimpo_Recovery_Windows_x64_0.6.0-beta.zip'
+          $zipPath = Join-Path $PWD 'dist\Olimpo_Recovery_Windows_x64_0.6.1-rc1.zip'
           Compress-Archive -Path (Join-Path $stage '*') -DestinationPath $zipPath -Force
           $zipHash = (Get-FileHash $zipPath -Algorithm SHA256).Hash.ToLower()
 
@@ -212,7 +217,7 @@ jobs:
 
           $uploadDir = Join-Path $PWD 'pending_upload'
           New-Item -ItemType Directory -Force -Path $uploadDir | Out-Null
-          Copy-Item $zipPath (Join-Path $uploadDir 'Olimpo_Recovery_Windows_x64_0.6.0-beta.zip')
+          Copy-Item $zipPath (Join-Path $uploadDir 'Olimpo_Recovery_Windows_x64_0.6.1-rc1.zip')
           Copy-Item (Join-Path $stage 'SHA256SUMS.txt') (Join-Path $uploadDir 'SHA256SUMS.txt')
           Copy-Item (Join-Path $stage 'DEFENDER_REPORT.txt') (Join-Path $uploadDir 'DEFENDER_REPORT.txt')
           Copy-Item (Join-Path $stage 'READ_ME_FIRST.txt') (Join-Path $uploadDir 'READ_ME_FIRST.txt')
@@ -229,19 +234,21 @@ jobs:
         with:
           subject-path: |
             release_pkg/Olimpo_Recovery/Olimpo_Recovery.exe
-            pending_upload/Olimpo_Recovery_Windows_x64_0.6.0-beta.zip
+            pending_upload/Olimpo_Recovery_Windows_x64_0.6.1-rc1.zip
 
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: beta-pending-clamav
+          name: rc-pending-clamav
           path: pending_upload/*
           if-no-files-found: error
           retention-days: 5
 
-  scan:
-    needs: windows
+  scan_and_publish:
+    needs: [audit, windows]
     runs-on: ubuntu-24.04
     timeout-minutes: 15
+    permissions:
+      contents: write
     steps:
       - name: Install and update ClamAV
         run: |
@@ -253,7 +260,11 @@ jobs:
           clamscan --database=/tmp/olimpo-clam-db --version
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
         with:
-          name: beta-pending-clamav
+          name: rc-pending-clamav
+          path: candidate
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: rc-dependency-audit
           path: candidate
       - name: Verify hashes, GitHub provenance attestations, and scan full bundle + ZIP with ClamAV
         shell: bash
@@ -266,37 +277,92 @@ jobs:
         run: |
           set -euo pipefail
           cd candidate
-          printf '%s  Olimpo_Recovery_Windows_x64_0.6.0-beta.zip\n' "$EXPECTED_ZIP_HASH" | sha256sum -c -
-          gh attestation verify Olimpo_Recovery_Windows_x64_0.6.0-beta.zip --repo "$GITHUB_REPOSITORY"
+          printf '%s  Olimpo_Recovery_Windows_x64_0.6.1-rc1.zip\n' "$EXPECTED_ZIP_HASH" | sha256sum -c -
+          gh attestation verify Olimpo_Recovery_Windows_x64_0.6.1-rc1.zip --repo "$GITHUB_REPOSITORY"
 
           mkdir -p extracted
-          unzip -q Olimpo_Recovery_Windows_x64_0.6.0-beta.zip -d extracted
+          unzip -q Olimpo_Recovery_Windows_x64_0.6.1-rc1.zip -d extracted
           (cd extracted && sha256sum -c SHA256SUMS.txt)
           printf '%s  extracted/Olimpo_Recovery/Olimpo_Recovery.exe\n' "$EXPECTED_EXE_HASH" | sha256sum -c -
           gh attestation verify extracted/Olimpo_Recovery/Olimpo_Recovery.exe --repo "$GITHUB_REPOSITORY"
 
           clamscan -r --database=/tmp/olimpo-clam-db --max-filesize=150M --max-scansize=500M --alert-exceeds-max=yes \
-            Olimpo_Recovery_Windows_x64_0.6.0-beta.zip extracted/Olimpo_Recovery | tee CLAMAV_REPORT.txt
+            Olimpo_Recovery_Windows_x64_0.6.1-rc1.zip extracted/Olimpo_Recovery | tee CLAMAV_REPORT.txt
 
-          cat > FINAL_SHA256SUMS.txt <<EOF
-          ${EXPECTED_ZIP_HASH}  Olimpo_Recovery_Windows_x64_0.6.0-beta.zip
+          sed 's/^          //' > SHA256SUMS.txt <<EOF
+          ${EXPECTED_ZIP_HASH}  Olimpo_Recovery_Windows_x64_0.6.1-rc1.zip
           ${EXPECTED_EXE_HASH}  Olimpo_Recovery/Olimpo_Recovery.exe
           ${EXPECTED_EOI_HASH}  Olimpo_Recovery/_internal/native/exact_eoi_dp.dll
           ${EXPECTED_DEF_HASH}  Olimpo_Recovery/_internal/native/deflate_reverse_v4.dll
           EOF
-          cat FINAL_SHA256SUMS.txt
+          cat SHA256SUMS.txt
           echo "--- DEFENDER REPORT ---"
           cat DEFENDER_REPORT.txt
 
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: Olimpo-Recovery-Windows-x64-0.6.0-beta
+          name: Olimpo-Recovery-Windows-x64-0.6.1-rc1
           path: |
-            candidate/Olimpo_Recovery_Windows_x64_0.6.0-beta.zip
-            candidate/FINAL_SHA256SUMS.txt
+            candidate/Olimpo_Recovery_Windows_x64_0.6.1-rc1.zip
+            candidate/SHA256SUMS.txt
             candidate/CLAMAV_REPORT.txt
             candidate/DEFENDER_REPORT.txt
             candidate/READ_ME_FIRST.txt
+            candidate/dependency-audit.json
             candidate/dependency-install.json
           if-no-files-found: error
-          retention-days: 30
+          retention-days: 90
+
+      - name: Publish permanent GitHub Pre-release v0.6.1-rc1 (only after all security gates pass)
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EXPECTED_EXE_HASH: ${{ needs.windows.outputs.exe_hash }}
+          EXPECTED_ZIP_HASH: ${{ needs.windows.outputs.zip_hash }}
+          EXPECTED_EOI_HASH: ${{ needs.windows.outputs.eoi_dll_hash }}
+          EXPECTED_DEF_HASH: ${{ needs.windows.outputs.deflate_dll_hash }}
+        run: |
+          set -euo pipefail
+          TAG="v0.6.1-rc1"
+          NOTES_FILE="$(mktemp)"
+          sed 's/^          //' > "$NOTES_FILE" <<EOF
+          **Olimpo Recovery 0.6.1 Release Candidate (Windows x64)** — compilado y verificado automáticamente desde la rama \`antigravity/recovery-beta\` (commit \`${GITHUB_SHA}\`, Workflow Run #${GITHUB_RUN_ID}). La rama \`main\` permanece intacta.
+
+          ### Qué incluye esta Release Candidate
+          - **Paquete portátil Windows x64 (\`--onedir\`)** listo desde el primer inicio sin instalar Python ni configurar bibliotecas para fotografías (\`PNG\`, \`JPG/JPEG\`).
+          - **Recuperación avanzada Fase 3/4 activada por defecto** (con bibliotecas C++ nativas MSVC x64 \`exact_eoi_dp.dll\` y \`deflate_reverse_v4.dll\`), progreso individual en vivo, cancelación efectiva en mitad de búsqueda y límites configurables de tiempo y memoria.
+          - **Separación estricta** entre recuperaciones parciales validadas (\`Olimpo_Recovery_<fecha>\\\`) y candidatos experimentales no validados (\`candidatos_experimentales\\\`), con informes individuales \`resultados.csv\` y \`resultados.json\` y motivos específicos de cada fallo.
+          - **Compatibilidad preservada** con \`PNG\`, \`JPG/JPEG\`, \`M4A\` y \`MP4\` (audio/video requieren \`FFmpeg\` externo; \`FAAD2\` y \`untrunc\` opcionales para MP4).
+
+          ### Verificación y auditoría de seguridad (Run #${GITHUB_RUN_ID})
+          - **Pruebas en Windows x64:** 84/84 pruebas aprobadas (60 motor estable + 5 integración beta + 4 validación RC sin referencias + 15 Fase 3/4) + \`app.py --self-test\` + \`Olimpo_Recovery.exe --self-test\` congelado en entorno limpio.
+          - **Windows Defender (\`MpCmdRun.exe\`):** 0 amenazas detectadas (\`exit code 0\`).
+          - **ClamAV (firmas frescas):** 0 archivos infectados en el ZIP y en el árbol extraído.
+          - **Dependencias (\`pip-audit\`):** 0 vulnerabilidades en \`numpy\`, \`pyinstaller\`, \`pefile\`, \`altgraph\`, \`pywin32-ctypes\`, \`setuptools\`. \`Pillow 13.0.0\` sigue siendo la última versión estable en PyPI y mantiene el aviso upstream \`CVE-2026-137940\` (\`ImageMath\`), mitigado mediante exclusión explícita y verificación estática/runtime de \`PIL.ImageMath\` y \`PIL._imagingmath\`.
+          - **Atestación:** verificada mediante \`gh attestation verify\` para el ZIP y para \`Olimpo_Recovery.exe\`. Sin firma Authenticode comercial; no desactive antivirus ni eluda advertencias de seguridad. Pruebe siempre sobre copias.
+
+          ### SHA-256 verificados
+          \`\`\`
+          ${EXPECTED_ZIP_HASH}  Olimpo_Recovery_Windows_x64_0.6.1-rc1.zip
+          ${EXPECTED_EXE_HASH}  Olimpo_Recovery/Olimpo_Recovery.exe
+          ${EXPECTED_EOI_HASH}  Olimpo_Recovery/_internal/native/exact_eoi_dp.dll
+          ${EXPECTED_DEF_HASH}  Olimpo_Recovery/_internal/native/deflate_reverse_v4.dll
+          \`\`\`
+          EOF
+
+          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release delete "$TAG" --repo "$GITHUB_REPOSITORY" --yes --cleanup-tag
+          fi
+          gh release create "$TAG" \
+            --repo "$GITHUB_REPOSITORY" \
+            --target "$GITHUB_SHA" \
+            --prerelease \
+            --title "Olimpo Recovery 0.6.1-rc1 (Windows x64)" \
+            --notes-file "$NOTES_FILE" \
+            candidate/Olimpo_Recovery_Windows_x64_0.6.1-rc1.zip \
+            candidate/SHA256SUMS.txt \
+            candidate/CLAMAV_REPORT.txt \
+            candidate/DEFENDER_REPORT.txt \
+            candidate/READ_ME_FIRST.txt \
+            candidate/dependency-audit.json
+          gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json url,assets --jq '{url, assets: [.assets[] | {name, url}]}'

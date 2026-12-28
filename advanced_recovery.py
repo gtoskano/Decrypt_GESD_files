@@ -18,6 +18,7 @@ import io
 import os
 from pathlib import Path
 import sys
+import time
 import zlib
 
 import numpy as np
@@ -366,29 +367,50 @@ def assemble_exact_jpeg_from_hypothesis(unstuffed, prof, hyp, quality_override=0
             submuestreo='1x1' if comps == 1 else f'{sx}x{sy}',
             nota='Parámetros estimados desde el sufijo intacto; nunca leídos del prefijo cifrado.',
         ),
+        advertencia_fidelidad=(
+            'La coincidencia entre hipótesis descarta divergencia interna dentro del banco evaluado, '
+            'pero no constituye por sí sola prueba suficiente de fidelidad al archivo original ni garantiza '
+            'que la DHT, cuantización o DC inicial coincidan con el original.'
+        ),
         nota=(
             f'Modo avanzado Fase 4 ({equivalence_status}): coeficientes AC y diferencias DC posteriores '
             f'al primer MCU preservados íntegros; tabla de cuantización ({q_source}), geometría '
-            f'({width}x{height}) y DC inicial estimados.'
+            f'({width}x{height}) y DC inicial estimados. La coincidencia entre hipótesis no prueba fidelidad absoluta al original.'
         ),
     )
     return out, meta
 
 
-def reconstruct_jpeg_advanced(d, settings):
+def reconstruct_jpeg_advanced(d, settings, progress_cb=None, cancel=None):
     """Run Phase 4 exact canonical-DHT JPEG recovery when conventional paths fail.
 
+    Supports live per-file progress updates (`progress_cb(msg)`), mid-search cancellation
+    (`cancel()`), and explicit per-file time/memory budgets (`settings.max_advanced_seconds`).
+
     Returns (estado, img_bytes_or_None, meta_dict) where estado is one of:
-      - 'RECUPERACION_PARCIAL' (strictly verified AC/DC coefficient equivalence)
+      - 'RECUPERACION_PARCIAL' (strictly verified AC/DC consistency inside bank)
       - 'CANDIDATO_EXPERIMENTAL' (non-validated short-coverage structural candidate)
-      - 'NO_RECUPERADO' (clean abstention with calibrated OOD diagnostic)
+      - 'NO_RECUPERADO' (clean abstention with specific failure reason and OOD diagnostic)
     """
+    max_seconds = max(1.0, float(getattr(settings, 'max_advanced_seconds', 45.0)))
+    deadline = time.monotonic() + max_seconds
+    emit = progress_cb if callable(progress_cb) else (lambda _m: None)
+    is_canceled = cancel if callable(cancel) else (lambda: False)
+
+    def _aborted():
+        if is_canceled():
+            return 'cancelado_por_usuario', 'Búsqueda avanzada JPEG cancelada por el usuario.'
+        if time.monotonic() > deadline:
+            return 'limite_tiempo_excedido', f'Límite de tiempo avanzado JPEG alcanzado ({max_seconds:.0f}s) sin hipótesis validada.'
+        return None, None
+
     payload = d[:-pr.FOOTER] if len(d) > pr.KNOWN_PREFIX + pr.FOOTER else d
     try:
         eois = find_eoi_candidates(payload)
     except Exception as exc:
         return 'NO_RECUPERADO', None, dict(
             categoria_resultado='diagnostico',
+            motivo_especifico='sin_eoi_jpeg',
             motivo_avanzado=f'Sin marcador EOI JPEG válido: {exc}',
         )
 
@@ -397,10 +419,20 @@ def reconstruct_jpeg_advanced(d, settings):
     if len(unstuffed) < 64:
         return 'NO_RECUPERADO', None, dict(
             categoria_resultado='diagnostico',
+            motivo_especifico='sufijo_jpeg_muy_corto',
             motivo_avanzado='Sufijo JPEG demasiado corto (<64 B) para sincronización avanzada.',
         )
 
+    ab_code, ab_msg = _aborted()
+    if ab_code:
+        return 'NO_RECUPERADO', None, dict(
+            categoria_resultado='diagnostico',
+            motivo_especifico=ab_code,
+            motivo_avanzado=ab_msg,
+        )
+
     # Calibrated OOD diagnostic (orientative only, never proof of origin)
+    emit('Avanzado JPEG: ejecutando diagnóstico calibrado OOD…')
     diag_cal = None
     try:
         diag_cal = _builtin_calibrated_classifier().predict_one(raw_tail)
@@ -411,13 +443,14 @@ def reconstruct_jpeg_advanced(d, settings):
     if eoi is None:
         return 'NO_RECUPERADO', None, dict(
             categoria_resultado='diagnostico',
+            motivo_especifico='biblioteca_nativa_eoi_no_disponible',
             diagnostico_calibrado=diag_cal,
             motivo_avanzado='Biblioteca nativa C++ exact_eoi_dp no disponible en este entorno.',
         )
 
-    if len(unstuffed) > 1024 * 1024:
-        # Evaluate the final 512 KiB window for exact EOI-DP to respect native memory budget
-        eval_unstuffed = unstuffed[-524288:]
+    max_window_bytes = 524288  # 512 KiB explicit memory budget for native exact EOI-DP
+    if len(unstuffed) > max_window_bytes:
+        eval_unstuffed = unstuffed[-max_window_bytes:]
     else:
         eval_unstuffed = unstuffed
 
@@ -430,14 +463,29 @@ def reconstruct_jpeg_advanced(d, settings):
             seen.add(prof.dedup_key)
             bank.append(prof)
     prof_by_id = {p.profile_id: p for p in bank}
+    limites = dict(max_segundos=max_seconds, ventana_bytes=len(eval_unstuffed), perfiles_banco=len(bank))
 
     hyps = []
-    for prof in bank:
+    evaluated = 0
+    for idx, prof in enumerate(bank, 1):
+        ab_code, ab_msg = _aborted()
+        if ab_code:
+            return 'NO_RECUPERADO', None, dict(
+                categoria_resultado='diagnostico',
+                motivo_especifico=ab_code,
+                perfiles_evaluados=evaluated,
+                limites_aplicados=limites,
+                diagnostico_calibrado=diag_cal,
+                motivo_avanzado=ab_msg,
+            )
+        emit(f'Avanzado JPEG: evaluando perfil DHT {idx}/{len(bank)} ({prof.profile_id})…')
         try:
             hyps.append(evaluate_profile_with_diagnostics(eval_unstuffed, eoi, prof))
+            evaluated += 1
         except Exception:
             continue
 
+    emit('Avanzado JPEG: verificando consistencia de coeficientes AC/DC…')
     win, status, short_diags = select_verified_hypothesis(hyps)
     if win is not None:
         prof = prof_by_id[win['profile_id']]
@@ -450,12 +498,15 @@ def reconstruct_jpeg_advanced(d, settings):
                 equivalence_status=status,
             )
             meta['categoria_resultado'] = 'recuperacion_parcial_validada'
+            meta['limites_aplicados'] = limites
             if diag_cal:
                 meta['diagnostico_calibrado'] = diag_cal
             return 'RECUPERACION_PARCIAL', img_bytes, meta
         except Exception as exc:
             return 'NO_RECUPERADO', None, dict(
                 categoria_resultado='diagnostico',
+                motivo_especifico='ensamblado_jpeg_invalido',
+                limites_aplicados=limites,
                 diagnostico_calibrado=diag_cal,
                 motivo_avanzado=f'Hipótesis aceptada pero falló ensamblado JPEG validado: {exc}',
             )
@@ -475,6 +526,8 @@ def reconstruct_jpeg_advanced(d, settings):
                         equivalence_status=f'candidato_corto_no_validado ({status})',
                     )
                     meta['categoria_resultado'] = 'candidato_experimental_no_validado'
+                    meta['motivo_especifico'] = 'candidato_corto_no_validado'
+                    meta['limites_aplicados'] = limites
                     meta['motivo_no_validado'] = (
                         f'Cobertura corta ({best_short.get("cov", 0.0)*100:.1f}%) o abstención ({status}); '
                         f'NO es una recuperación validada.'
@@ -485,12 +538,20 @@ def reconstruct_jpeg_advanced(d, settings):
                 except Exception:
                     pass
 
+    fail_code = (
+        'abstencion_modelos_divergentes'
+        if 'divergentes' in str(status)
+        else 'dht_desconocida_fuera_de_banco'
+    )
     return 'NO_RECUPERADO', None, dict(
         categoria_resultado='diagnostico',
+        motivo_especifico=fail_code,
         estado_verificador_avanzado=status,
+        perfiles_evaluados=evaluated,
         candidatos_cortos=len(short_diags),
+        limites_aplicados=limites,
         diagnostico_calibrado=diag_cal,
-        motivo_avanzado=f'Abstención honesta Fase 4 ({status}); 0 hipótesis validadas.',
+        motivo_avanzado=f'Abstención honesta Fase 4 ({status}); 0 hipótesis validadas en {evaluated} perfiles.',
     )
 
 
@@ -649,30 +710,88 @@ def _encode_rgba_to_png_bytes(rgba):
     return out
 
 
-def reconstruct_png_advanced(d, settings):
+def reconstruct_png_advanced(d, settings, progress_cb=None, cancel=None):
     """Run Phase 4 preceding-block chaining + Reverse DEFLATE v4 when native PNG fails.
 
+    Supports live per-file progress updates (`progress_cb(msg)`), mid-search cancellation
+    (`cancel()`), and explicit per-file time/memory budgets (`settings.max_advanced_seconds`).
+
     Returns (estado, png_bytes_or_None, meta_dict) strictly separating validated recovery
-    (unique or 100% pixel+mask identical) from non-validated experimental candidates.
+    (unique or 100% pixel+mask consistent across hypotheses) from non-validated experimental candidates.
     """
+    max_seconds = max(1.0, float(getattr(settings, 'max_advanced_seconds', 45.0)))
+    deadline = time.monotonic() + max_seconds
+    emit = progress_cb if callable(progress_cb) else (lambda _m: None)
+    is_canceled = cancel if callable(cancel) else (lambda: False)
+
+    def _aborted():
+        if is_canceled():
+            return 'cancelado_por_usuario', 'Búsqueda avanzada PNG cancelada por el usuario.'
+        if time.monotonic() > deadline:
+            return 'limite_tiempo_excedido', f'Límite de tiempo avanzado PNG alcanzado ({max_seconds:.0f}s) sin hipótesis validada.'
+        return None, None
+
     try:
         stream, idat_cnt, _pref_len, _first = pr.extract(d)
     except Exception as exc:
         return 'NO_RECUPERADO', None, dict(
             categoria_resultado='diagnostico',
+            motivo_especifico='extraccion_idat_fallida',
             motivo_avanzado=f'No se pudo extraer flujo IDAT intacto: {exc}',
         )
 
+    ab_code, ab_msg = _aborted()
+    if ab_code:
+        return 'NO_RECUPERADO', None, dict(
+            categoria_resultado='diagnostico',
+            motivo_especifico=ab_code,
+            motivo_avanzado=ab_msg,
+        )
+
+    emit('Avanzado PNG: buscando ancla DEFLATE final…')
     anchor = _find_png_final_anchor(stream)
     if anchor is None:
         return 'NO_RECUPERADO', None, dict(
             categoria_resultado='diagnostico',
+            motivo_especifico='sin_ancla_deflate_final',
             motivo_avanzado='No se encontró un bloque final DEFLATE válido en el sufijo PNG.',
         )
 
     a_byte, a_bit = anchor
     b_end = a_byte * 8 + a_bit
-    sc4 = scan_preceding_blocks_v4(stream, a_byte, a_bit)
+    max_window_bytes = 65536
+    max_tokens_budget = 200000
+    max_out_budget = 16 * 1024 * 1024
+    limites = dict(
+        max_segundos=max_seconds,
+        ventana_bytes=min(max_window_bytes, a_byte),
+        max_tokens=max_tokens_budget,
+        max_out_bytes=max_out_budget,
+    )
+
+    sc4 = scan_preceding_blocks_v4(
+        stream,
+        a_byte,
+        a_bit,
+        max_scan_bytes=max_window_bytes,
+        cancel=is_canceled,
+        deadline=deadline,
+        progress_cb=emit,
+    )
+    if sc4.get('aborted_reason'):
+        ab_code = sc4['aborted_reason']
+        ab_msg = (
+            'Búsqueda avanzada PNG cancelada por el usuario durante escaneo de bloques.'
+            if ab_code == 'cancelado_por_usuario'
+            else f'Límite de tiempo avanzado PNG alcanzado ({max_seconds:.0f}s) durante escaneo de bloques.'
+        )
+        return 'NO_RECUPERADO', None, dict(
+            categoria_resultado='diagnostico',
+            motivo_especifico=ab_code,
+            limites_aplicados=limites,
+            motivo_avanzado=ab_msg,
+        )
+
     wdep = analyze_final_block_window_dependencies(stream, a_byte, a_bit)
     eng = get_deflate_v4_engine()
 
@@ -707,8 +826,11 @@ def reconstruct_png_advanced(d, settings):
                     coverage_pct=coverage_pct,
                 ))
 
-    # Path A: Intact preceding block chain (BTYPE=0/1/2) reaching anchor cleanly
+    # Path A: Intact preceding block chain (BTYPE=0/1/2) reaching anchor cleanly,
+    # OR an intact BFINAL=0 block at the anchor itself that decompresses cleanly to EOF!
+    anchor_is_bfinal = bool((stream[a_byte] >> a_bit) & 1)
     if sc4['best_chain_to_anchor']:
+        emit('Avanzado PNG: descomprimiendo cadena intacta de bloques precedentes…')
         c_start = sc4['best_chain_to_anchor'][0]['start_bit']
         infl = _inflate_intact_chain_with_final(stream, c_start, b_end)
         if infl is not None:
@@ -719,6 +841,28 @@ def reconstruct_png_advanced(d, settings):
                 dict(source='cadena_bloques_intacta', chain=sc4['best_chain_to_anchor']),
                 100.0,
             )
+    elif not anchor_is_bfinal:
+        emit('Avanzado PNG: descomprimiendo cadena multi-bloque intacta desde ancla BFINAL=0…')
+        shifted = pg._shift_numpy(stream[a_byte:], a_bit)
+        outs = []
+        for ddict in (pr.DICT0, pr.DICT255, pr.DICT_PRNG):
+            dc = zlib.decompressobj(-15, zdict=ddict)
+            try:
+                raw_out = dc.decompress(shifted, 64 * 1024 * 1024) + dc.flush()
+            except zlib.error:
+                outs = []
+                break
+            if not dc.eof:
+                outs = []
+                break
+            outs.append(raw_out)
+        if len(outs) == 3 and len(outs[0]) == len(outs[1]) == len(outs[2]) and len(outs[0]) >= 512:
+            _try_register(
+                'intact_multiblock_from_anchor',
+                outs[0], outs[1], outs[2], len(outs[0]) // 2,
+                dict(source='cadena_multibloque_intacta_desde_ancla', anchor_bit=b_end),
+                100.0,
+            )
 
     # Path B: Hardened Reverse DEFLATE v4 over reference PNG tables + built-in catalog.
     # Run ONLY when no intact header-verified preceding block chain (Path A) succeeded;
@@ -726,23 +870,46 @@ def reconstruct_png_advanced(d, settings):
     # speculative table guesses. Window to the 64 KiB immediately preceding the anchor.
     catalog = []
     eob_passed = 0
+    evaluated_tables = 0
+    aborted_in_b = None
     if not rendered_hits:
-        slice_start = max(0, a_byte - 65536)
+        slice_start = max(0, a_byte - max_window_bytes)
         sub_stream = stream[slice_start:]
         sub_b_end = b_end - slice_start * 8
 
         ref_tables = _load_reference_png_tables(getattr(settings, 'reference_dir', ''))
         catalog = ref_tables + list(_builtin_png_deflate_catalog())
-        for entry in catalog:
+        for t_idx, entry in enumerate(catalog, 1):
+            ab_code, ab_msg = _aborted()
+            if ab_code:
+                aborted_in_b = (ab_code, ab_msg)
+                break
+            if (t_idx == 1) or (t_idx % 5 == 0) or (t_idx == len(catalog)):
+                emit(f'Avanzado PNG: DEFLATE inverso tabla {t_idx}/{len(catalog)}…')
+            evaluated_tables += 1
             if not eng.pre_anchor_eob_matches(sub_stream, sub_b_end, entry['lit_lens']):
                 continue
             eob_passed += 1
-            res = eng.solve(sub_stream, sub_b_end, entry['lit_lens'], entry['dist_lens'], require_eob_match=True)
+            res = eng.solve(
+                sub_stream,
+                sub_b_end,
+                entry['lit_lens'],
+                entry['dist_lens'],
+                require_eob_match=True,
+                max_tokens=max_tokens_budget,
+                max_out_bytes=max_out_budget,
+            )
             if not res['eob_matched'] or res['max_tokens'] < 256:
                 continue
             try:
                 rep = eng.replay_with_exact_provenance(
-                    sub_stream, sub_b_end, res['best_start_bit'], entry['lit_lens'], entry['dist_lens']
+                    sub_stream,
+                    sub_b_end,
+                    res['best_start_bit'],
+                    entry['lit_lens'],
+                    entry['dist_lens'],
+                    max_tokens=max_tokens_budget,
+                    max_out_bytes=max_out_budget,
                 )
             except Exception:
                 continue
@@ -759,13 +926,25 @@ def reconstruct_png_advanced(d, settings):
         cadenas_bloques_al_ancla=sc4['chains_reaching_anchor'],
         idat_verificados_crc=len(sc4['verified_idat_chunks']),
         idat_casuales=len(sc4['casual_idat_offsets']),
-        tablas_evaluadas=len(catalog),
+        tablas_catalogo=len(catalog),
+        tablas_evaluadas=evaluated_tables,
         tablas_eob_compatible=eob_passed,
         motor_deflate_nativo=bool(eng.lib is not None),
         dependencias_ventana_final=wdep,
+        limites_aplicados=limites,
     )
 
+    if aborted_in_b and not rendered_hits:
+        return 'NO_RECUPERADO', None, dict(
+            categoria_resultado='diagnostico',
+            motivo_especifico=aborted_in_b[0],
+            diagnostico_deflate=base_diag,
+            limites_aplicados=limites,
+            motivo_avanzado=aborted_in_b[1],
+        )
+
     if rendered_hits:
+        emit('Avanzado PNG: comparando valores y máscaras de píxeles entre hipótesis…')
         eq, eq_reason, eq_details = verify_png_hypotheses_equivalence(rendered_hits)
         best = max(rendered_hits, key=lambda h: (h['ver']['delta_verifiable_pixels'], h['ver']['verifiable_pixels']))
         png_bytes = _encode_rgba_to_png_bytes(best['rgba'])
@@ -783,17 +962,25 @@ def reconstruct_png_advanced(d, settings):
             equivalencia_pixeles=eq_reason,
             equivalencia_detalle=eq_details,
             diagnostico_deflate=base_diag,
+            limites_aplicados=limites,
+            advertencia_fidelidad=(
+                'La coincidencia entre hipótesis compatibles descarta divergencia interna de píxeles '
+                'y máscaras dentro del conjunto evaluado, pero no constituye por sí sola prueba suficiente '
+                'de fidelidad al archivo original.'
+            ),
         )
         if eq:
             meta['categoria_resultado'] = 'recuperacion_parcial_validada'
             meta['nota'] = (
                 f'Reconstrucción PNG validada en modo avanzado ({eq_reason}): '
-                f'{best["ver"]["verifiable_pixels"]} píxeles exactos demostrados.'
+                f'{best["ver"]["verifiable_pixels"]} píxeles con consistencia modular y de filtros; '
+                f'la coincidencia entre hipótesis no constituye por sí sola prueba absoluta de fidelidad al original.'
             )
             return 'RECUPERACION_PARCIAL', png_bytes, meta
         # Competing hypotheses diverged in pixel values or masks -> ABSTAIN from validated recovery!
         if getattr(settings, 'save_experimental_candidates', True):
             meta['categoria_resultado'] = 'candidato_experimental_no_validado'
+            meta['motivo_especifico'] = 'hipotesis_png_divergentes_pixeles_o_mascaras'
             meta['motivo_no_validado'] = (
                 f'Abstención por divergencia entre hipótesis PNG competidoras ({eq_reason}); '
                 f'NO se consideran equivalentes aunque compartan dimensiones.'
@@ -802,9 +989,11 @@ def reconstruct_png_advanced(d, settings):
             return 'CANDIDATO_EXPERIMENTAL', png_bytes, meta
         return 'NO_RECUPERADO', None, dict(
             categoria_resultado='diagnostico',
+            motivo_especifico='hipotesis_png_divergentes_pixeles_o_mascaras',
             equivalencia_pixeles=eq_reason,
             equivalencia_detalle=eq_details,
             diagnostico_deflate=base_diag,
+            limites_aplicados=limites,
             motivo_avanzado=f'Abstención PNG: hipótesis divergentes en valores o máscaras ({eq_reason}).',
         )
 
@@ -820,9 +1009,11 @@ def reconstruct_png_advanced(d, settings):
                 canales=ch,
                 perfil=f'PNG candidato experimental ({cand["label"]})',
                 categoria_resultado='candidato_experimental_no_validado',
+                motivo_especifico='geometria_png_ambigua',
                 motivo_no_validado=f'Geometría ambigua ({cand["reason"]}); NO validado.',
                 procedencia_deflate=cand['provenance'],
                 diagnostico_deflate=base_diag,
+                limites_aplicados=limites,
                 nota=f'Candidato experimental NO validado por geometría ambigua ({cand["reason"]}).',
             )
         except Exception:
@@ -830,7 +1021,9 @@ def reconstruct_png_advanced(d, settings):
 
     return 'NO_RECUPERADO', None, dict(
         categoria_resultado='diagnostico',
+        motivo_especifico='bloque_k1_truncado_tabla_desconocida',
         diagnostico_deflate=base_diag,
+        limites_aplicados=limites,
         motivo_avanzado=(
             f'Abstención honesta PNG Fase 4: {sc4["chains_reaching_anchor"]} cadenas al ancla, '
             f'0/{len(catalog)} tablas verificadas ({eob_passed} con EOB compatible).'

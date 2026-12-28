@@ -33,7 +33,7 @@ from png_general import reconstruct as native_png
 from video_recovery import indexed_mp4, recover_m4a, recover_mp4, extract_audio_config_from_moov
 
 EXTENSIONS = ('.png.gesd', '.jpg.gesd', '.jpeg.gesd', '.m4a.gesd', '.mp4.gesd')
-VERSION = '0.6.0-beta'
+VERSION = '0.6.1-rc1'
 
 
 @dataclass
@@ -47,8 +47,9 @@ class Settings:
     reference_dir: str = ''
     untrunc: str = ''
     backup_dir: str = ''
-    advanced_mode: bool = False
+    advanced_mode: bool = True
     save_experimental_candidates: bool = True
+    max_advanced_seconds: float = 45.0
 
 
 def nearby(names):
@@ -158,13 +159,19 @@ def recover_jpeg(d, out, settings):
     return meta
 
 
-def _recover_staged(p, out, settings, backups=None):
+def _recover_staged(p, out, settings, backups=None, progress_cb=None, cancel=None):
     p = Path(p)
     out = Path(out)
     result = {'archivo': p.name, 'estado': 'NO_RECUPERADO'}
     actual_out = out
+    emit = progress_cb if callable(progress_cb) else (lambda _m: None)
+    is_canceled = cancel if callable(cancel) else (lambda: False)
     try:
+        if is_canceled():
+            result['motivo_especifico'] = 'cancelado_por_usuario'
+            raise png.RecoveryError('Cancelado por el usuario.')
         if not suitable(p):
+            result['motivo_especifico'] = 'tipo_no_soportado'
             raise png.RecoveryError('Tipo no soportado o archivo no regular.')
         info = inspect_file(p)
         result.update(
@@ -174,15 +181,19 @@ def _recover_staged(p, out, settings, backups=None):
             bytes_sufijo_intacto=info.surviving_bytes,
         )
         if info.size > settings.max_mib * 1024 * 1024:
+            result['motivo_especifico'] = 'limite_tamano_excedido'
             raise png.RecoveryError('Límite de entrada superado; amplíe el límite si hay memoria suficiente.')
         # Streaming SHA-256 avoids keeping two full copies of large inputs in RAM.
         h = sha256_file(p)
         result['sha256_entrada'] = h
         if not info.has_marker:
+            result['motivo_especifico'] = 'sin_marcador_gesd'
             raise png.RecoveryError('Marcador GESD no encontrado; variante fuera del perfil.')
         if info.double_footer:
+            result['motivo_especifico'] = 'doble_pie_gesd'
             raise png.RecoveryError('DOBLE_PIE_GESD: el archivo contiene un doble pie STOP/Djvu (posible doble cifrado).')
         if backups is not None:
+            emit('Buscando coincidencia en respaldos…')
             d_backup = p.read_bytes()
             ff = settings.ffmpeg or nearby(('ffmpeg.exe','ffmpeg')) or shutil.which('ffmpeg')
             match, review = backups.match(d_backup, p.name[:-5], settings.max_mib*1024*1024, ff)
@@ -205,6 +216,7 @@ def _recover_staged(p, out, settings, backups=None):
         if info.fully_encrypted:
             result['estado'] = 'CLAVE_REQUERIDA'
             result['diagnostico'] = _classify_diagnostic('', info.key_type)
+            result['motivo_especifico'] = result['diagnostico'].lower() if result['diagnostico'] else 'archivo_completamente_cifrado'
             key_hint = (
                 ' Indicador de pie: clave OFFLINE (t1); verifique con el descifrador oficial de Emsisoft sobre una copia.'
                 if info.key_type == 'offline_t1'
@@ -225,6 +237,7 @@ def _recover_staged(p, out, settings, backups=None):
                 actual_out = out.with_suffix('.png')
                 result['nota_firma'] = 'Extensión .jpg/.jpeg pero firma inicial real es PNG; se intenta reconstrucción PNG.'
             else:
+                result['motivo_especifico'] = 'firma_no_coincide'
                 raise png.RecoveryError(
                     f'FIRMA_NO_COINCIDE: extensión .{ext} pero los 5 bytes iniciales intactos corresponden a {info.header_detail}.'
                 )
@@ -234,14 +247,18 @@ def _recover_staged(p, out, settings, backups=None):
         status = 'RECUPERACION_PARCIAL'
         if ext == 'png':
             try:
+                emit('PNG: intentando reconstrucción convencional…')
                 recovered, meta = native_png(d, settings.width, settings.channels)
                 with actual_out.open('xb') as f:
                     f.write(recovered)
                 meta.setdefault('categoria_resultado', 'recuperacion_parcial_validada')
             except png.RecoveryError as png_err:
-                if not settings.advanced_mode:
+                if not settings.advanced_mode or is_canceled():
+                    if is_canceled():
+                        result['motivo_especifico'] = 'cancelado_por_usuario'
                     raise
-                adv_status, adv_img, adv_meta = reconstruct_png_advanced(d, settings)
+                emit('PNG: activando recuperación avanzada Fase 3/4…')
+                adv_status, adv_img, adv_meta = reconstruct_png_advanced(d, settings, progress_cb=emit, cancel=is_canceled)
                 if adv_status == 'RECUPERACION_PARCIAL' and adv_img is not None:
                     with actual_out.open('xb') as f:
                         f.write(adv_img)
@@ -256,15 +273,21 @@ def _recover_staged(p, out, settings, backups=None):
                     meta = adv_meta
                 else:
                     result['diagnostico_avanzado'] = adv_meta
+                    if adv_meta.get('motivo_especifico'):
+                        result['motivo_especifico'] = adv_meta['motivo_especifico']
                     raise png.RecoveryError(f'{png_err} Modo avanzado: {adv_meta.get("motivo_avanzado", "")}') from png_err
         elif ext in ('jpg', 'jpeg'):
             try:
+                emit('JPEG: intentando reconstrucción convencional…')
                 meta = recover_jpeg(d, actual_out, settings)
                 meta.setdefault('categoria_resultado', 'recuperacion_parcial_validada')
             except png.RecoveryError as jpg_err:
-                if not settings.advanced_mode:
+                if not settings.advanced_mode or is_canceled():
+                    if is_canceled():
+                        result['motivo_especifico'] = 'cancelado_por_usuario'
                     raise
-                adv_status, adv_img, adv_meta = reconstruct_jpeg_advanced(d, settings)
+                emit('JPEG: activando recuperación avanzada Fase 3/4…')
+                adv_status, adv_img, adv_meta = reconstruct_jpeg_advanced(d, settings, progress_cb=emit, cancel=is_canceled)
                 if adv_status == 'RECUPERACION_PARCIAL' and adv_img is not None:
                     with actual_out.open('xb') as f:
                         f.write(adv_img)
@@ -279,6 +302,8 @@ def _recover_staged(p, out, settings, backups=None):
                     meta = adv_meta
                 else:
                     result['diagnostico_avanzado'] = adv_meta
+                    if adv_meta.get('motivo_especifico'):
+                        result['motivo_especifico'] = adv_meta['motivo_especifico']
                     raise png.RecoveryError(f'{jpg_err} Modo avanzado: {adv_meta.get("motivo_avanzado", "")}') from jpg_err
         else:
             ffmpeg = settings.ffmpeg or nearby(('ffmpeg.exe', 'ffmpeg')) or shutil.which('ffmpeg')
@@ -359,6 +384,7 @@ def _recover_staged(p, out, settings, backups=None):
         diag = _classify_diagnostic(msg, result.get('tipo_clave_gesd', ''))
         if diag:
             result['diagnostico'] = diag
+        result.setdefault('motivo_especifico', diag.lower() if diag else 'error_reconstruccion')
         # Clean up any partial file if validation failed before completion.
         if result['estado'] not in ('RECUPERACION_PARCIAL', 'RECUPERACION_PARCIAL_SOLO_AUDIO', 'CANDIDATO_EXPERIMENTAL'):
             for candidate in (actual_out, out):
@@ -374,19 +400,20 @@ SUCCESS_STATES = ('RECUPERACION_PARCIAL', 'RECUPERACION_PARCIAL_SOLO_AUDIO', 'RE
 PUBLISHABLE_STATES = SUCCESS_STATES + ('CANDIDATO_EXPERIMENTAL',)
 
 
-def recover_file(p, out, settings, backups=None):
+def recover_file(p, out, settings, backups=None, progress_cb=None, cancel=None):
     p, out = Path(p), Path(out)
     result = {'archivo': p.name, 'estado': 'NO_RECUPERADO'}
     if not out.parent.is_dir():
-        return dict(result, motivo='Carpeta de destino inexistente.')
+        return dict(result, motivo='Carpeta de destino inexistente.', motivo_especifico='destino_inexistente')
     if out.exists() or out.is_symlink():
-        return dict(result, motivo='Destino ya existe; no se modifica.')
+        return dict(result, motivo='Destino ya existe; no se modifica.', motivo_especifico='destino_ya_existe')
     try:
         with TemporaryDirectory(prefix='.olimpo_stage_', dir=out.parent) as stage:
-            r = _recover_staged(p, Path(stage) / out.name, settings, backups)
+            r = _recover_staged(p, Path(stage) / out.name, settings, backups, progress_cb=progress_cb, cancel=cancel)
             r['origen'] = str(p.resolve())
             if r['estado'] not in PUBLISHABLE_STATES:
                 r.setdefault('categoria_resultado', 'clave_requerida' if r['estado'] == 'CLAVE_REQUERIDA' else 'diagnostico')
+                r.setdefault('motivo_especifico', 'no_recuperado')
                 return r
             name = r.get('salida', '')
             if Path(name).name != name:
@@ -437,7 +464,8 @@ def recover_file(p, out, settings, backups=None):
                     raise
             return r
     except Exception as exc:
-        return dict(result, motivo=f'{type(exc).__name__}: {exc}')
+        return dict(result, motivo=f'{type(exc).__name__}: {exc}', motivo_especifico='error_inesperado')
+
 
 def _validate_settings(settings):
     if (
@@ -445,6 +473,7 @@ def _validate_settings(settings):
         or settings.channels not in (3, 4)
         or not 0 <= settings.jpeg_quality <= 100
         or not 1 <= settings.max_mib <= 1024
+        or not 1.0 <= float(getattr(settings, 'max_advanced_seconds', 45.0)) <= 600.0
     ):
         raise ValueError('Opciones fuera de rango.')
     if settings.backup_dir and not Path(settings.backup_dir).is_dir():
@@ -465,7 +494,7 @@ def _load_existing_results(run_dir):
         return []
 
 
-def run(files, dest, settings, progress=lambda *a: None, cancel=lambda: False, resume_dir=None, source_roots=()):
+def run(files, dest, settings, progress=lambda *a: None, cancel=lambda: False, resume_dir=None, source_roots=(), detail_cb=None):
     _validate_settings(settings)
     load_profiles.cache_clear()
     backups = BackupIndex(settings.backup_dir) if settings.backup_dir else None
@@ -517,7 +546,8 @@ def run(files, dest, settings, progress=lambda *a: None, cancel=lambda: False, r
         out = run_dir / (stem + '_RECUPERACION_PARCIAL.' + ext)
         if any(x.name.startswith(stem + '_') for x in run_dir.iterdir()):
             out = run_dir / (stem + '_' + uuid4().hex[:8] + '_RECUPERACION_PARCIAL.' + ext)
-        r = recover_file(p, out, settings, backups)
+        sub_cb = (lambda msg, idx=i - 1, tot=len(files), nm=p.name: detail_cb(idx, tot, nm, msg)) if callable(detail_cb) else None
+        r = recover_file(p, out, settings, backups, progress_cb=sub_cb, cancel=cancel)
         results.append(r)
         progress(i, len(files), p.name, r)
         write_report(run_dir, results, len(files))
