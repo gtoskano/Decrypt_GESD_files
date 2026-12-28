@@ -210,6 +210,14 @@ jobs:
           "eoi_dll_hash=$eoiHash" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
           "deflate_dll_hash=$defHash" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
 
+          $uploadDir = Join-Path $PWD 'pending_upload'
+          New-Item -ItemType Directory -Force -Path $uploadDir | Out-Null
+          Copy-Item $zipPath (Join-Path $uploadDir 'Olimpo_Recovery_Windows_x64_0.6.0-beta.zip')
+          Copy-Item (Join-Path $stage 'SHA256SUMS.txt') (Join-Path $uploadDir 'SHA256SUMS.txt')
+          Copy-Item (Join-Path $stage 'DEFENDER_REPORT.txt') (Join-Path $uploadDir 'DEFENDER_REPORT.txt')
+          Copy-Item (Join-Path $stage 'READ_ME_FIRST.txt') (Join-Path $uploadDir 'READ_ME_FIRST.txt')
+          Copy-Item (Join-Path $stage 'dependency-install.json') (Join-Path $uploadDir 'dependency-install.json')
+
           Write-Host "EXE SHA-256: $exeHash"
           Write-Host "EOI DLL SHA-256: $eoiHash"
           Write-Host "DEFLATE DLL SHA-256: $defHash"
@@ -221,18 +229,12 @@ jobs:
         with:
           subject-path: |
             release_pkg/Olimpo_Recovery/Olimpo_Recovery.exe
-            dist/Olimpo_Recovery_Windows_x64_0.6.0-beta.zip
+            pending_upload/Olimpo_Recovery_Windows_x64_0.6.0-beta.zip
 
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: beta-pending-clamav
-          path: |
-            dist/Olimpo_Recovery_Windows_x64_0.6.0-beta.zip
-            release_pkg/Olimpo_Recovery/Olimpo_Recovery.exe
-            release_pkg/SHA256SUMS.txt
-            release_pkg/DEFENDER_REPORT.txt
-            release_pkg/READ_ME_FIRST.txt
-            release_pkg/dependency-install.json
+          path: pending_upload/*
           if-no-files-found: error
           retention-days: 5
 
@@ -264,14 +266,14 @@ jobs:
         run: |
           set -euo pipefail
           cd candidate
-          printf '%s  Olimpo_Recovery.exe\n' "$EXPECTED_EXE_HASH" | sha256sum -c -
           printf '%s  Olimpo_Recovery_Windows_x64_0.6.0-beta.zip\n' "$EXPECTED_ZIP_HASH" | sha256sum -c -
-          gh attestation verify Olimpo_Recovery.exe --repo "$GITHUB_REPOSITORY"
           gh attestation verify Olimpo_Recovery_Windows_x64_0.6.0-beta.zip --repo "$GITHUB_REPOSITORY"
 
           mkdir -p extracted
           unzip -q Olimpo_Recovery_Windows_x64_0.6.0-beta.zip -d extracted
           (cd extracted && sha256sum -c SHA256SUMS.txt)
+          printf '%s  extracted/Olimpo_Recovery/Olimpo_Recovery.exe\n' "$EXPECTED_EXE_HASH" | sha256sum -c -
+          gh attestation verify extracted/Olimpo_Recovery/Olimpo_Recovery.exe --repo "$GITHUB_REPOSITORY"
 
           clamscan -r --database=/tmp/olimpo-clam-db --max-filesize=150M --max-scansize=500M --alert-exceeds-max=yes \
             Olimpo_Recovery_Windows_x64_0.6.0-beta.zip extracted/Olimpo_Recovery | tee CLAMAV_REPORT.txt
@@ -283,6 +285,7 @@ jobs:
           ${EXPECTED_DEF_HASH}  Olimpo_Recovery/_internal/native/deflate_reverse_v4.dll
           EOF
           cat FINAL_SHA256SUMS.txt
+          echo "--- DEFENDER REPORT ---"
           cat DEFENDER_REPORT.txt
 
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
