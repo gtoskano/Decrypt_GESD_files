@@ -677,7 +677,7 @@ def verify_replayed_png_hardened(a_full, b_full, c_full, k1_len, candidate_geome
             continue
         k1_fk = known[k1_f_pos]
         k1_fv = vals[k1_f_pos]
-        if int(k1_fk.sum()) < 2 or np.any(k1_fk & (k1_fv > 4)):
+        if int(k1_fk.sum()) < max(2, len(k1_f_pos) // 2) or np.any(k1_fk & (k1_fv > 4)):
             continue
         # Anti-degenerate check: reject artificial all-zero / near-constant streams!
         mat_v = vals[off:].reshape(h, stride)[:, 1:]

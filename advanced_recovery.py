@@ -720,35 +720,38 @@ def reconstruct_png_advanced(d, settings):
                 100.0,
             )
 
-    # Path B: Hardened Reverse DEFLATE v4 over reference PNG tables + built-in catalog
-    # Window to the 64 KiB immediately preceding the final-block anchor (covers >2x the 32 KiB LZ77
-    # window and typical zlib dynamic block sizes while keeping RAM < 6 MiB and latency < 2s).
-    slice_start = max(0, a_byte - 65536)
-    sub_stream = stream[slice_start:]
-    sub_b_end = b_end - slice_start * 8
-
-    ref_tables = _load_reference_png_tables(getattr(settings, 'reference_dir', ''))
-    catalog = ref_tables + list(_builtin_png_deflate_catalog())
+    # Path B: Hardened Reverse DEFLATE v4 over reference PNG tables + built-in catalog.
+    # Run ONLY when no intact header-verified preceding block chain (Path A) succeeded;
+    # deterministic RFC 1951 decompression of an intact block must not be polluted by
+    # speculative table guesses. Window to the 64 KiB immediately preceding the anchor.
+    catalog = []
     eob_passed = 0
-    for entry in catalog:
-        if not eng.pre_anchor_eob_matches(sub_stream, sub_b_end, entry['lit_lens']):
-            continue
-        eob_passed += 1
-        res = eng.solve(sub_stream, sub_b_end, entry['lit_lens'], entry['dist_lens'], require_eob_match=True)
-        if not res['eob_matched'] or res['max_tokens'] < 256:
-            continue
-        try:
-            rep = eng.replay_with_exact_provenance(
-                sub_stream, sub_b_end, res['best_start_bit'], entry['lit_lens'], entry['dist_lens']
+    if not rendered_hits:
+        slice_start = max(0, a_byte - 65536)
+        sub_stream = stream[slice_start:]
+        sub_b_end = b_end - slice_start * 8
+
+        ref_tables = _load_reference_png_tables(getattr(settings, 'reference_dir', ''))
+        catalog = ref_tables + list(_builtin_png_deflate_catalog())
+        for entry in catalog:
+            if not eng.pre_anchor_eob_matches(sub_stream, sub_b_end, entry['lit_lens']):
+                continue
+            eob_passed += 1
+            res = eng.solve(sub_stream, sub_b_end, entry['lit_lens'], entry['dist_lens'], require_eob_match=True)
+            if not res['eob_matched'] or res['max_tokens'] < 256:
+                continue
+            try:
+                rep = eng.replay_with_exact_provenance(
+                    sub_stream, sub_b_end, res['best_start_bit'], entry['lit_lens'], entry['dist_lens']
+                )
+            except Exception:
+                continue
+            _try_register(
+                entry['table_id'],
+                rep['a_full'], rep['b_full'], rep['c_full'], rep['k1_len'],
+                rep['provenance'],
+                res['coverage_pct'],
             )
-        except Exception:
-            continue
-        _try_register(
-            entry['table_id'],
-            rep['a_full'], rep['b_full'], rep['c_full'], rep['k1_len'],
-            rep['provenance'],
-            res['coverage_pct'],
-        )
 
     base_diag = dict(
         anchor_bit=b_end,
